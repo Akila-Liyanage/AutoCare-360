@@ -96,7 +96,7 @@ export const GarageAddExpensePage: React.FC = () => {
         if (formData.vehicleId) {
           navigate(`/garage/vehicles/${formData.vehicleId}`);
         } else {
-          navigate('/garage/vehicles');
+          navigate('/garage/dashboard');
         }
       }, 1200);
     } catch (err: unknown) {
@@ -108,6 +108,8 @@ export const GarageAddExpensePage: React.FC = () => {
   };
 
   const parsedAmount = Number(formData.amount) || 0;
+  const backRoute = initialVehicleId ? `/garage/vehicles/${initialVehicleId}` : '/garage/dashboard';
+  const backLabel = initialVehicleId ? 'Back to Vehicle Details' : 'Back to Dashboard';
 
   return (
     <GarageLayout activeItem="Vehicles" breadcrumbCurrent="Add Expense">
@@ -115,7 +117,7 @@ export const GarageAddExpensePage: React.FC = () => {
       <div style={{ marginBottom: '14px' }}>
         <button
           type="button"
-          onClick={() => navigate('/garage/vehicles')}
+          onClick={() => navigate(backRoute)}
           style={{
             display: 'inline-flex',
             alignItems: 'center',
@@ -130,7 +132,7 @@ export const GarageAddExpensePage: React.FC = () => {
           }}
         >
           <ArrowLeft size={16} />
-          <span>Back to Vehicles</span>
+          <span>{backLabel}</span>
         </button>
       </div>
 

@@ -263,8 +263,9 @@ export const AdminUserManagementPage: React.FC = () => {
     return filteredUsers.slice(start, start + itemsPerPage);
   }, [filteredUsers, currentPage, itemsPerPage]);
 
-  // Handle seed dummy users button
+  // Handle seed dummy users button (development only)
   const handleSeedDummyUsers = async () => {
+    if (!import.meta.env.DEV) return;
     setIsLoading(true);
     try {
       await adminService.seedDummyUsers();
@@ -498,14 +499,16 @@ export const AdminUserManagementPage: React.FC = () => {
                 <Shield size={13} aria-hidden="true" /> System Administration Console
               </span>
               <div className="autocare-admin-header-actions">
-                <button
-                  type="button"
-                  onClick={handleSeedDummyUsers}
-                  className="autocare-admin-action-btn btn-secondary-tint"
-                  title="Seed complete demo dataset with realistic Sri Lankan users"
-                >
-                  <Sparkles size={15} /> Seed Dummy Data
-                </button>
+                {import.meta.env.DEV && (
+                  <button
+                    type="button"
+                    onClick={handleSeedDummyUsers}
+                    className="autocare-admin-action-btn btn-secondary-tint"
+                    title="Seed complete demo dataset with realistic Sri Lankan users"
+                  >
+                    <Sparkles size={15} /> Seed Dummy Data
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={handleExportCSV}
