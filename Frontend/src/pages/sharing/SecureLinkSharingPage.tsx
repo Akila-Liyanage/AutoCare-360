@@ -18,31 +18,45 @@ import {
 } from 'lucide-react';
 import Navbar from '../../components/layout/Navbar';
 import Footer from '../../components/layout/Footer';
+import { useAuth } from '../../hooks/useAuth';
 import {
   createShareLink,
   getShareLinks,
   revokeShareLink,
   deleteShareLink,
+  SHARE_SECTION_OPTIONS,
+  type ShareAllowedSection,
   type ShareLink,
   type CreateShareLinkPayload,
   type ShareLinkPermissionLevel,
 } from '../../services/shareLinkService';
 import { getMyVehicles, type Vehicle } from '../../services/vehicleService';
+import {
+  saveSecureLinkDraft,
+  loadSecureLinkDraft,
+  clearSecureLinkDraft,
+} from '../../utils/shareDraftStorage';
 import '../../styles/secure-link-sharing.css';
 
 interface ToastState {
   message: string;
-  type: 'success' | 'info';
+  type: 'success' | 'info' | 'error';
 }
 
-interface DataVisibilityState {
-  serviceDates: boolean;
-  garageDetails: boolean;
-  invoices: boolean;
-  ownerContact: boolean;
-}
+const DEFAULT_SECURE_LINK_DRAFT_FIELDS = {
+  startDate: '21 Sep 2026 · Now',
+  expiresDate: '24 Sep 2026 · 6:00 PM',
+  permissionLevel: 'selected' as ShareLinkPermissionLevel,
+  selectedSections: ['services', 'documents'] as ShareAllowedSection[],
+  selectedRecords: '21 Sep service · 15 May service · emissions report',
+  passcode: 'Required · 6 digits',
+  downloads: 'Disabled',
+  watermark: 'Recipient email',
+};
 
 export const SecureLinkSharingPage: React.FC = () => {
+  const { user } = useAuth();
+  const ownerId = user?._id;
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -57,12 +71,11 @@ export const SecureLinkSharingPage: React.FC = () => {
   const [startDate, setStartDate] = useState('21 Sep 2026 · Now');
   const [expiresDate, setExpiresDate] = useState('24 Sep 2026 · 6:00 PM');
 
-  const [visibility, setVisibility] = useState<DataVisibilityState>({
-    serviceDates: true,
-    garageDetails: true,
-    invoices: true,
-    ownerContact: false,
-  });
+  const [permissionLevel, setPermissionLevel] = useState<ShareLinkPermissionLevel>('selected');
+  const [selectedSections, setSelectedSections] = useState<ShareAllowedSection[]>([
+    'services',
+    'documents',
+  ]);
 
   const [selectedRecords, setSelectedRecords] = useState(
     '21 Sep service · 15 May service · emissions report'
@@ -91,15 +104,50 @@ export const SecureLinkSharingPage: React.FC = () => {
   const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
   const [apiError, setApiError] = useState<string | null>(null);
 
-  // Toast feedback state
+  // Toast feedback & draft state
   const [toast, setToast] = useState<ToastState | null>(null);
+  const [hasSavedDraft, setHasSavedDraft] = useState<boolean>(false);
 
-  const showToast = (message: string, type: 'success' | 'info' = 'success') => {
+  const showToast = (message: string, type: 'success' | 'info' | 'error' = 'success') => {
     setToast({ message, type });
     setTimeout(() => {
       setToast(null);
     }, 4000);
   };
+
+  const applyDraftForVehicle = useCallback(
+    (targetVehicleId: string) => {
+      const savedDraft = loadSecureLinkDraft(ownerId, targetVehicleId);
+      if (savedDraft) {
+        setPermissionLevel(savedDraft.permissionLevel);
+        setSelectedSections(
+          savedDraft.allowedSections.length > 0
+            ? savedDraft.allowedSections
+            : [...DEFAULT_SECURE_LINK_DRAFT_FIELDS.selectedSections]
+        );
+        setStartDate(savedDraft.startDate || DEFAULT_SECURE_LINK_DRAFT_FIELDS.startDate);
+        setExpiresDate(savedDraft.expiresDate || DEFAULT_SECURE_LINK_DRAFT_FIELDS.expiresDate);
+        setSelectedRecords(
+          savedDraft.selectedRecords || DEFAULT_SECURE_LINK_DRAFT_FIELDS.selectedRecords
+        );
+        setDownloads(savedDraft.downloads || DEFAULT_SECURE_LINK_DRAFT_FIELDS.downloads);
+        setWatermark(savedDraft.watermark || DEFAULT_SECURE_LINK_DRAFT_FIELDS.watermark);
+        setPasscode(savedDraft.passcodeEnabled ? 'Required · 6 digits' : 'Disabled');
+        setHasSavedDraft(true);
+      } else {
+        setPermissionLevel(DEFAULT_SECURE_LINK_DRAFT_FIELDS.permissionLevel);
+        setSelectedSections([...DEFAULT_SECURE_LINK_DRAFT_FIELDS.selectedSections]);
+        setStartDate(DEFAULT_SECURE_LINK_DRAFT_FIELDS.startDate);
+        setExpiresDate(DEFAULT_SECURE_LINK_DRAFT_FIELDS.expiresDate);
+        setSelectedRecords(DEFAULT_SECURE_LINK_DRAFT_FIELDS.selectedRecords);
+        setDownloads(DEFAULT_SECURE_LINK_DRAFT_FIELDS.downloads);
+        setWatermark(DEFAULT_SECURE_LINK_DRAFT_FIELDS.watermark);
+        setPasscode(DEFAULT_SECURE_LINK_DRAFT_FIELDS.passcode);
+        setHasSavedDraft(false);
+      }
+    },
+    [ownerId]
+  );
 
   // Helper to parse expiresDate into a valid future ISO string
   const resolveExpirationISO = (inputStr: string): string => {
@@ -154,6 +202,7 @@ export const SecureLinkSharingPage: React.FC = () => {
         if (targetVehicle) {
           setSelectedVehicleId(targetVehicle._id);
           setVehicle(`${targetVehicle.registrationNumber} · ${targetVehicle.manufacturer} ${targetVehicle.model}`);
+          applyDraftForVehicle(targetVehicle._id);
           await loadShareLinks(targetVehicle._id);
         } else {
           await loadShareLinks();
@@ -167,17 +216,52 @@ export const SecureLinkSharingPage: React.FC = () => {
     };
 
     fetchInitialData();
-  }, [location.state, loadShareLinks]);
+  }, [location.state, loadShareLinks, applyDraftForVehicle]);
 
-  const handleCheckboxChange = (key: keyof DataVisibilityState) => {
-    setVisibility((prev) => ({
-      ...prev,
-      [key]: !prev[key],
-    }));
+  const handleSectionToggle = (section: ShareAllowedSection) => {
+    setSelectedSections((prev) =>
+      prev.includes(section)
+        ? prev.filter((item) => item !== section)
+        : [...prev, section]
+    );
   };
 
   const handleSaveDraft = () => {
-    showToast(`Draft sharing settings for ${vehicle} saved successfully.`, 'info');
+    if (!selectedVehicleId) {
+      const msg = 'Select a vehicle before saving a draft.';
+      setApiError(msg);
+      showToast(msg, 'error');
+      return;
+    }
+
+    const passcodeEnabled = !passcode.toLowerCase().includes('disabled');
+    const result = saveSecureLinkDraft(ownerId, selectedVehicleId, {
+      permissionLevel,
+      allowedSections: selectedSections,
+      startDate,
+      expiresDate,
+      selectedRecords,
+      downloads,
+      watermark,
+      passcodeEnabled,
+    });
+
+    if (!result.ok) {
+      setApiError(result.error);
+      showToast(result.error, 'error');
+      return;
+    }
+
+    setApiError(null);
+    setHasSavedDraft(true);
+    showToast(`Draft saved locally for ${vehicle}.`, 'success');
+  };
+
+  const handleDiscardDraft = () => {
+    if (!selectedVehicleId) return;
+    clearSecureLinkDraft(ownerId, selectedVehicleId);
+    applyDraftForVehicle(selectedVehicleId);
+    showToast(`Saved draft discarded for ${vehicle}.`, 'info');
   };
 
   // Connect create flow to real backend API: POST /api/share-links
@@ -188,25 +272,17 @@ export const SecureLinkSharingPage: React.FC = () => {
       return;
     }
 
+    if (permissionLevel === 'selected' && selectedSections.length === 0) {
+      const msg = 'Select at least one section to share in Selected Records mode.';
+      setApiError(msg);
+      showToast(msg, 'info');
+      return;
+    }
+
     setIsSubmitting(true);
     setApiError(null);
 
     try {
-      const selectedSections: string[] = [];
-      if (visibility.serviceDates) selectedSections.push('serviceDates');
-      if (visibility.garageDetails) selectedSections.push('garageDetails');
-      if (visibility.invoices) selectedSections.push('invoices');
-      if (visibility.ownerContact) selectedSections.push('ownerContact');
-
-      let permissionLevel: ShareLinkPermissionLevel = 'selected';
-      if (selectedSections.length === 4) {
-        permissionLevel = 'full';
-      } else if (selectedSections.length === 0) {
-        permissionLevel = 'limited';
-      } else {
-        permissionLevel = 'selected';
-      }
-
       const expiresAt = resolveExpirationISO(expiresDate);
 
       const payload: CreateShareLinkPayload = {
@@ -215,7 +291,7 @@ export const SecureLinkSharingPage: React.FC = () => {
         recipientEmail: email.trim() || undefined,
         purpose: 'Vehicle Record Inspection & Buyer Verification',
         permissionLevel,
-        allowedSections: selectedSections,
+        allowedSections: permissionLevel === 'selected' ? selectedSections : [],
         expiresAt,
         maxViews: 10,
         notes: selectedRecords.trim() || undefined,
@@ -234,6 +310,10 @@ export const SecureLinkSharingPage: React.FC = () => {
         result.shareLink,
         ...prev.filter((item) => item._id !== result.shareLink._id),
       ]);
+
+      // Clear local draft for this vehicle once real share link is created
+      clearSecureLinkDraft(ownerId, selectedVehicleId);
+      setHasSavedDraft(false);
 
       showToast('Secure link created successfully! Copy URL now.', 'success');
     } catch (err: unknown) {
@@ -345,11 +425,11 @@ export const SecureLinkSharingPage: React.FC = () => {
             <button
               type="button"
               className="autocare-sharing-back-btn"
-              onClick={() => navigate(-1)}
-              title="Return to previous screen"
+              onClick={() => navigate(selectedVehicleId ? `/vehicles/${selectedVehicleId}` : '/vehicles')}
+              title={selectedVehicleId ? 'Return to vehicle details' : 'Return to My Vehicles'}
             >
               <ArrowLeft size={16} />
-              <span>Back to vehicle details</span>
+              <span>{selectedVehicleId ? 'Back to vehicle details' : 'Back to My Vehicles'}</span>
             </button>
           </div>
 
@@ -390,6 +470,17 @@ export const SecureLinkSharingPage: React.FC = () => {
               >
                 Save draft
               </button>
+
+              {hasSavedDraft && (
+                <button
+                  type="button"
+                  className="autocare-sharing-btn-draft"
+                  onClick={handleDiscardDraft}
+                  title="Discard saved local draft for this vehicle"
+                >
+                  Discard draft
+                </button>
+              )}
 
               <button
                 type="button"
@@ -513,43 +604,56 @@ export const SecureLinkSharingPage: React.FC = () => {
               <section className="autocare-sharing-card" aria-label="Data Visibility Options">
                 <h2 className="autocare-sharing-card-title">Data visibility</h2>
 
-                <div className="autocare-sharing-checkbox-list">
-                  <label className="autocare-sharing-checkbox-item">
-                    <input
-                      type="checkbox"
-                      checked={visibility.serviceDates}
-                      onChange={() => handleCheckboxChange('serviceDates')}
-                    />
-                    <span>Service dates &amp; mileage</span>
+                <div className="autocare-sharing-form-group" style={{ marginBottom: '12px' }}>
+                  <label htmlFor="secure-link-permission-select" className="autocare-sharing-label">
+                    Permission scope (BR-06)
                   </label>
-
-                  <label className="autocare-sharing-checkbox-item">
-                    <input
-                      type="checkbox"
-                      checked={visibility.garageDetails}
-                      onChange={() => handleCheckboxChange('garageDetails')}
-                    />
-                    <span>Garage and technician details</span>
-                  </label>
-
-                  <label className="autocare-sharing-checkbox-item">
-                    <input
-                      type="checkbox"
-                      checked={visibility.invoices}
-                      onChange={() => handleCheckboxChange('invoices')}
-                    />
-                    <span>Invoices and service images</span>
-                  </label>
-
-                  <label className="autocare-sharing-checkbox-item">
-                    <input
-                      type="checkbox"
-                      checked={visibility.ownerContact}
-                      onChange={() => handleCheckboxChange('ownerContact')}
-                    />
-                    <span>Owner contact and insurance documents</span>
-                  </label>
+                  <select
+                    id="secure-link-permission-select"
+                    className="autocare-sharing-select"
+                    value={permissionLevel}
+                    onChange={(e) => {
+                      setPermissionLevel(e.target.value as ShareLinkPermissionLevel);
+                      setApiError(null);
+                    }}
+                  >
+                    <option value="selected">Selected Records (Choose allowed sections)</option>
+                    <option value="limited">Limited Access (Service milestones only; costs &amp; docs hidden)</option>
+                    <option value="full">Full Access (Complete service history, costs &amp; documents)</option>
+                  </select>
                 </div>
+
+                {permissionLevel === 'selected' && (
+                  <>
+                    <div className="autocare-sharing-checkbox-list">
+                      {SHARE_SECTION_OPTIONS.map((option) => (
+                        <label key={option.value} className="autocare-sharing-checkbox-item">
+                          <input
+                            type="checkbox"
+                            checked={selectedSections.includes(option.value)}
+                            onChange={() => handleSectionToggle(option.value)}
+                          />
+                          <span>
+                            {option.label}
+                            <small style={{ display: 'block', color: '#64748b', fontSize: '11.5px', fontWeight: 400 }}>
+                              {option.description}
+                            </small>
+                          </span>
+                        </label>
+                      ))}
+                    </div>
+
+                    {selectedSections.length === 0 && (
+                      <p role="alert" style={{ margin: '10px 0 0', fontSize: '12px', color: '#dc2626', fontWeight: 600 }}>
+                        Select at least one section to share in Selected Records mode.
+                      </p>
+                    )}
+
+                    <p style={{ margin: '10px 0 0', fontSize: '11.5px', color: '#64748b' }}>
+                      Owner personal contact details (email, phone, address) are never exposed on public share links.
+                    </p>
+                  </>
+                )}
               </section>
 
               {/* Card 4: Vehicle & record scope */}
@@ -572,6 +676,7 @@ export const SecureLinkSharingPage: React.FC = () => {
                         if (v) {
                           setVehicle(`${v.registrationNumber} · ${v.manufacturer} ${v.model}`);
                         }
+                        applyDraftForVehicle(nextId);
                         loadShareLinks(nextId);
                       }}
                     >
@@ -1004,6 +1109,8 @@ export const SecureLinkSharingPage: React.FC = () => {
         >
           {toast.type === 'success' ? (
             <CheckCircle2 size={18} color="#22c55e" />
+          ) : toast.type === 'error' ? (
+            <AlertCircle size={18} color="#ef4444" />
           ) : (
             <AlertCircle size={18} color="#38bdf8" />
           )}

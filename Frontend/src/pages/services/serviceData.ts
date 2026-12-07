@@ -19,6 +19,7 @@ export interface ServiceRecordItem {
     technician: string;
   };
   workPerformed: ServicePartWorkItem[];
+  invoiceUrl?: string;
   invoice: {
     number: string;
     paymentMethod: string;

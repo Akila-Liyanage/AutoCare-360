@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useCallback } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { QRCodeSVG } from 'qrcode.react';
 import {
@@ -16,18 +16,35 @@ import {
 } from 'lucide-react';
 import Navbar from '../../components/layout/Navbar';
 import Footer from '../../components/layout/Footer';
+import { useAuth } from '../../hooks/useAuth';
 import { getMyVehicles, type Vehicle } from '../../services/vehicleService';
 import {
   createShareLink,
   getShareLinks,
+  SHARE_SECTION_OPTIONS,
+  type ShareAllowedSection,
   type ShareLinkPermissionLevel
 } from '../../services/shareLinkService';
+import {
+  saveQRShareDraft,
+  loadQRShareDraft,
+  clearQRShareDraft,
+  type QRSharePurpose,
+} from '../../utils/shareDraftStorage';
 import '../../styles/qr-sharing.css';
 
 interface ToastState {
   message: string;
-  type: 'success' | 'info';
+  type: 'success' | 'info' | 'error';
 }
+
+const DEFAULT_QR_DRAFT_FIELDS = {
+  purpose: 'Vehicle sale' as QRSharePurpose,
+  permissionScope: 'limited' as ShareLinkPermissionLevel,
+  selectedSections: ['services'] as ShareAllowedSection[],
+  durationHours: 48,
+  scanLimit: '10 scans',
+};
 
 interface RecentQRCodeItem {
   id: string;
@@ -55,24 +72,34 @@ const INITIAL_RECENT_QR_CODES: RecentQRCodeItem[] = [
 ];
 
 export const QRCodeSharingPage: React.FC = () => {
+  const { user } = useAuth();
+  const ownerId = user?._id;
   const navigate = useNavigate();
 
   // Registered vehicles state
   const [vehiclesList, setVehiclesList] = useState<Vehicle[]>([]);
   const [selectedVehicleId, setSelectedVehicleId] = useState<string>('');
+  const [hasSavedDraft, setHasSavedDraft] = useState<boolean>(false);
 
   // Sharing Purpose state (BR-05)
-  const [purpose, setPurpose] = useState<'Vehicle sale' | 'Insurance inspection' | 'Vehicle verification'>(
-    'Vehicle sale'
+  const [purpose, setPurpose] = useState<QRSharePurpose>(
+    DEFAULT_QR_DRAFT_FIELDS.purpose
   );
 
   // Vehicle & Record scope state (BR-06)
   const [vehicle, setVehicle] = useState('WP CAA-1234 · Toyota Corolla');
-  const [permissionScope, setPermissionScope] = useState<ShareLinkPermissionLevel>('limited');
+  const [permissionScope, setPermissionScope] = useState<ShareLinkPermissionLevel>(
+    DEFAULT_QR_DRAFT_FIELDS.permissionScope
+  );
+  const [selectedSections, setSelectedSections] = useState<ShareAllowedSection[]>([
+    ...DEFAULT_QR_DRAFT_FIELDS.selectedSections,
+  ]);
 
   // Limits state (BR-05, BRULE-03)
-  const [durationHours, setDurationHours] = useState<number>(48);
-  const [scanLimit, setScanLimit] = useState('10 scans');
+  const [durationHours, setDurationHours] = useState<number>(
+    DEFAULT_QR_DRAFT_FIELDS.durationHours
+  );
+  const [scanLimit, setScanLimit] = useState(DEFAULT_QR_DRAFT_FIELDS.scanLimit);
   const [recipientName, setRecipientName] = useState('Prospective Buyer');
 
   // Recent QR codes
@@ -82,6 +109,32 @@ export const QRCodeSharingPage: React.FC = () => {
   const [qrToken, setQrToken] = useState('AC360-SAMPLE-BUYER-QR');
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
 
+  const applyDraftForVehicle = useCallback(
+    (targetVehicleId: string) => {
+      const savedDraft = loadQRShareDraft(ownerId, targetVehicleId);
+      if (savedDraft) {
+        setPurpose(savedDraft.purpose);
+        setPermissionScope(savedDraft.permissionLevel);
+        setSelectedSections(
+          savedDraft.allowedSections.length > 0
+            ? savedDraft.allowedSections
+            : [...DEFAULT_QR_DRAFT_FIELDS.selectedSections]
+        );
+        setDurationHours(savedDraft.durationHours);
+        setScanLimit(savedDraft.scanLimit || DEFAULT_QR_DRAFT_FIELDS.scanLimit);
+        setHasSavedDraft(true);
+      } else {
+        setPurpose(DEFAULT_QR_DRAFT_FIELDS.purpose);
+        setPermissionScope(DEFAULT_QR_DRAFT_FIELDS.permissionScope);
+        setSelectedSections([...DEFAULT_QR_DRAFT_FIELDS.selectedSections]);
+        setDurationHours(DEFAULT_QR_DRAFT_FIELDS.durationHours);
+        setScanLimit(DEFAULT_QR_DRAFT_FIELDS.scanLimit);
+        setHasSavedDraft(false);
+      }
+    },
+    [ownerId]
+  );
+
   // Load real user vehicles and recent share links on mount
   React.useEffect(() => {
     getMyVehicles()
@@ -90,6 +143,7 @@ export const QRCodeSharingPage: React.FC = () => {
           setVehiclesList(vehicles);
           setSelectedVehicleId(vehicles[0]._id);
           setVehicle(`${vehicles[0].registrationNumber} · ${vehicles[0].manufacturer} ${vehicles[0].model}`);
+          applyDraftForVehicle(vehicles[0]._id);
         }
       })
       .catch(() => {});
@@ -108,12 +162,12 @@ export const QRCodeSharingPage: React.FC = () => {
         }
       })
       .catch(() => {});
-  }, []);
+  }, [applyDraftForVehicle]);
 
   // Toast feedback state
   const [toast, setToast] = useState<ToastState | null>(null);
 
-  const showToast = (message: string, type: 'success' | 'info' = 'success') => {
+  const showToast = (message: string, type: 'success' | 'info' | 'error' = 'success') => {
     setToast({ message, type });
     setTimeout(() => {
       setToast(null);
@@ -138,10 +192,49 @@ export const QRCodeSharingPage: React.FC = () => {
   };
 
   const handleSaveDraft = () => {
-    showToast(`Draft QR configuration for ${vehicleNumber} (${purpose}) saved successfully.`, 'info');
+    if (!selectedVehicleId) {
+      showToast('Select a vehicle before saving a QR draft.', 'error');
+      return;
+    }
+
+    const result = saveQRShareDraft(ownerId, selectedVehicleId, {
+      purpose,
+      permissionLevel: permissionScope,
+      allowedSections: selectedSections,
+      durationHours,
+      scanLimit,
+    });
+
+    if (!result.ok) {
+      showToast(result.error, 'error');
+      return;
+    }
+
+    setHasSavedDraft(true);
+    showToast(`Draft QR configuration saved locally for ${vehicleNumber} (${purpose}).`, 'success');
+  };
+
+  const handleDiscardDraft = () => {
+    if (!selectedVehicleId) return;
+    clearQRShareDraft(ownerId, selectedVehicleId);
+    applyDraftForVehicle(selectedVehicleId);
+    showToast(`Saved QR draft discarded for ${vehicleNumber}.`, 'info');
+  };
+
+  const handleSectionToggle = (section: ShareAllowedSection) => {
+    setSelectedSections((prev) =>
+      prev.includes(section)
+        ? prev.filter((item) => item !== section)
+        : [...prev, section]
+    );
   };
 
   const handleGenerateQR = async () => {
+    if (permissionScope === 'selected' && selectedSections.length === 0) {
+      showToast('Select at least one section for Selected Records QR sharing.', 'info');
+      return;
+    }
+
     try {
       setIsGenerating(true);
       const targetVehicle = vehiclesList.find((v) => v._id === selectedVehicleId) || vehiclesList[0];
@@ -154,6 +247,7 @@ export const QRCodeSharingPage: React.FC = () => {
           recipientName: recipientName.trim() || (purpose === 'Vehicle sale' ? 'Prospective Buyer' : 'Verification Officer'),
           purpose: purpose,
           permissionLevel: permissionScope,
+          allowedSections: permissionScope === 'selected' ? selectedSections : [],
           expiresAt: expiresDate,
           maxViews: parsedLimit,
         });
@@ -169,6 +263,8 @@ export const QRCodeSharingPage: React.FC = () => {
           status: 'Active',
         };
         setRecentCodes((prev) => [newRecentItem, ...prev.slice(0, 4)]);
+        clearQRShareDraft(ownerId, targetVehicle._id);
+        setHasSavedDraft(false);
         showToast(`Purpose-bound QR code generated for ${purpose}!`, 'success');
       } else {
         const randomSuffix = Math.random().toString(36).substring(2, 7).toUpperCase();
@@ -249,11 +345,11 @@ export const QRCodeSharingPage: React.FC = () => {
             <button
               type="button"
               className="autocare-qr-back-btn"
-              onClick={() => navigate(-1)}
-              title="Return to previous screen"
+              onClick={() => navigate(selectedVehicleId ? `/vehicles/${selectedVehicleId}` : '/vehicles')}
+              title={selectedVehicleId ? 'Return to vehicle details' : 'Return to My Vehicles'}
             >
               <ArrowLeft size={16} />
-              <span>Back to vehicle details</span>
+              <span>{selectedVehicleId ? 'Back to vehicle details' : 'Back to My Vehicles'}</span>
             </button>
           </div>
 
@@ -294,6 +390,17 @@ export const QRCodeSharingPage: React.FC = () => {
               >
                 Save draft
               </button>
+
+              {hasSavedDraft && (
+                <button
+                  type="button"
+                  className="autocare-qr-btn-draft"
+                  onClick={handleDiscardDraft}
+                  title="Discard saved local QR draft for this vehicle"
+                >
+                  Discard draft
+                </button>
+              )}
 
               <button
                 type="button"
@@ -361,9 +468,11 @@ export const QRCodeSharingPage: React.FC = () => {
                       className="autocare-field-select"
                       value={selectedVehicleId}
                       onChange={(e) => {
-                        setSelectedVehicleId(e.target.value);
-                        const v = vehiclesList.find((item) => item._id === e.target.value);
+                        const nextId = e.target.value;
+                        setSelectedVehicleId(nextId);
+                        const v = vehiclesList.find((item) => item._id === nextId);
                         if (v) setVehicle(`${v.registrationNumber} · ${v.manufacturer} ${v.model}`);
+                        applyDraftForVehicle(nextId);
                       }}
                     >
                       {vehiclesList.map((v) => (
@@ -399,6 +508,45 @@ export const QRCodeSharingPage: React.FC = () => {
                     <option value="selected">Selected Records (Specific milestones only)</option>
                   </select>
                 </div>
+
+                {permissionScope === 'selected' && (
+                  <div className="autocare-qr-form-group has-spacing">
+                    <span className="autocare-qr-label">Allowed Sections (Select at least one)</span>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '6px' }}>
+                      {SHARE_SECTION_OPTIONS.map((option) => (
+                        <label
+                          key={option.value}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'flex-start',
+                            gap: '8px',
+                            fontSize: '13px',
+                            color: '#1e293b',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={selectedSections.includes(option.value)}
+                            onChange={() => handleSectionToggle(option.value)}
+                            style={{ marginTop: '3px' }}
+                          />
+                          <span>
+                            <strong>{option.label}</strong>
+                            <small style={{ display: 'block', color: '#64748b', fontSize: '11.5px' }}>
+                              {option.description}
+                            </small>
+                          </span>
+                        </label>
+                      ))}
+                    </div>
+                    {selectedSections.length === 0 && (
+                      <p role="alert" style={{ margin: '8px 0 0', fontSize: '12px', color: '#dc2626', fontWeight: 600 }}>
+                        Select at least one section to generate a Selected Records QR code.
+                      </p>
+                    )}
+                  </div>
+                )}
               </section>
 
               {/* Card 3: Limits (BR-05, BRULE-03) */}
@@ -559,6 +707,8 @@ export const QRCodeSharingPage: React.FC = () => {
         >
           {toast.type === 'success' ? (
             <CheckCircle2 size={18} color="#22c55e" />
+          ) : toast.type === 'error' ? (
+            <AlertCircle size={18} color="#ef4444" />
           ) : (
             <AlertCircle size={18} color="#38bdf8" />
           )}

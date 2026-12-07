@@ -8,6 +8,7 @@ import {
   User,
   ArrowRight,
 } from 'lucide-react';
+import { resolveImageUrl } from '../../utils/imageUrl';
 
 export interface ServiceRecordDetailData {
   _id?: string;
@@ -343,37 +344,40 @@ export const ServiceRecordDetailsModal: React.FC<ServiceRecordDetailsModalProps>
                 Service Photos & Verification Documents
               </h3>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
-                {record.serviceImages?.map((img, idx) => (
-                  <a
-                    key={idx}
-                    href={img.startsWith('http') ? img : `http://localhost:5000${img}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    style={{
-                      width: '80px',
-                      height: '80px',
-                      borderRadius: '8px',
-                      border: '1px solid #CBD5E1',
-                      overflow: 'hidden',
-                      display: 'block',
-                      background: '#F1F5F9',
-                    }}
-                    title="Click to view full photo"
-                  >
-                    <img
-                      src={img.startsWith('http') ? img : `http://localhost:5000${img}`}
-                      alt={`Service photo ${idx + 1}`}
-                      style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-                      onError={(e) => {
-                        (e.target as HTMLImageElement).src = 'https://placehold.co/100x100?text=Photo';
+                {record.serviceImages?.map((img, idx) => {
+                  const resolvedPhotoUrl = resolveImageUrl(img);
+                  return (
+                    <a
+                      key={idx}
+                      href={resolvedPhotoUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      style={{
+                        width: '80px',
+                        height: '80px',
+                        borderRadius: '8px',
+                        border: '1px solid #CBD5E1',
+                        overflow: 'hidden',
+                        display: 'block',
+                        background: '#F1F5F9',
                       }}
-                    />
-                  </a>
-                ))}
+                      title="Click to view full photo"
+                    >
+                      <img
+                        src={resolvedPhotoUrl}
+                        alt={`Service photo ${idx + 1}`}
+                        style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                        onError={(e) => {
+                          (e.target as HTMLImageElement).src = 'https://placehold.co/100x100?text=Photo';
+                        }}
+                      />
+                    </a>
+                  );
+                })}
 
                 {record.invoiceUrl && (
                   <a
-                    href={record.invoiceUrl.startsWith('http') ? record.invoiceUrl : `http://localhost:5000${record.invoiceUrl}`}
+                    href={resolveImageUrl(record.invoiceUrl)}
                     target="_blank"
                     rel="noopener noreferrer"
                     style={{

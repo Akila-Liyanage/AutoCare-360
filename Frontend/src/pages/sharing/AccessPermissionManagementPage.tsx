@@ -279,8 +279,8 @@ const AccessPermissionManagementPage: React.FC = () => {
             <button
               type="button"
               className="autocare-perm-back-btn"
-              onClick={() => navigate(-1)}
-              title="Return to previous screen"
+              onClick={() => navigate('/sharing/secure-link')}
+              title="Return to sharing options"
             >
               <ArrowLeft size={16} />
               <span>Back to sharing options</span>

@@ -2,6 +2,29 @@ import api from './api';
 
 export type ShareLinkPermissionLevel = 'full' | 'limited' | 'selected';
 export type ShareLinkStatus = 'active' | 'revoked' | 'expired';
+export type ShareAllowedSection = 'services' | 'documents';
+
+export const ALLOWED_SHARE_SECTIONS: readonly ShareAllowedSection[] = [
+  'services',
+  'documents',
+] as const;
+
+export const SHARE_SECTION_OPTIONS: ReadonlyArray<{
+  value: ShareAllowedSection;
+  label: string;
+  description: string;
+}> = [
+  {
+    value: 'services',
+    label: 'Service history & garage milestones',
+    description: 'Service dates, mileage, work performed, and verified workshop names (costs masked).',
+  },
+  {
+    value: 'documents',
+    label: 'Verified documents & invoices',
+    description: 'Approved vehicle certificates, inspection reports, and uploaded service invoices.',
+  },
+];
 
 export interface ShareLinkVehicleInfo {
   _id: string;
@@ -41,7 +64,7 @@ export interface CreateShareLinkPayload {
   recipientEmail?: string;
   purpose?: string;
   permissionLevel: ShareLinkPermissionLevel;
-  allowedSections?: string[];
+  allowedSections?: ShareAllowedSection[];
   expiresAt: string;
   maxViews?: number | null;
   notes?: string;

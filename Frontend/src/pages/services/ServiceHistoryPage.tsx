@@ -31,6 +31,7 @@ import {
   getMyVehicles,
   type Vehicle
 } from '../../services/vehicleService';
+import { resolveImageUrl } from '../../utils/imageUrl';
 import '../../styles/services.css';
 import '../../styles/vehicle.css';
 
@@ -110,16 +111,19 @@ const mapBackendRecordToItem = (record: BackendServiceRecord): ServiceRecordItem
       technician: record.technicianName || (isVerified ? 'Certified Technician' : 'Vehicle Owner'),
     },
     workPerformed: workItems,
+    invoiceUrl: record.invoiceUrl?.trim() || undefined,
     invoice: {
       number: invoiceNumber,
       paymentMethod: isVerified ? 'Electronic Settlement' : 'Owner Maintenance Routine',
-      fileName: record.invoiceUrl
-        ? record.invoiceUrl.split('/').pop() || 'certified-invoice.pdf'
-        : isVerified
-        ? 'certified-invoice.pdf'
-        : 'service-log-entry.pdf',
-      fileSize: 'Digital Record',
-      fileType: isVerified ? 'Verified PDF' : 'Owner Log Entry',
+      fileName: record.invoiceUrl?.trim()
+        ? record.invoiceUrl.trim().split('/').pop() || 'certified-invoice.pdf'
+        : 'No invoice attached',
+      fileSize: record.invoiceUrl?.trim() ? 'Digital Record' : 'Unavailable',
+      fileType: record.invoiceUrl?.trim()
+        ? isVerified
+          ? 'Verified PDF'
+          : 'Attached Invoice'
+        : 'No File Attached',
     },
   };
 };
@@ -527,22 +531,18 @@ export const ServiceHistoryPage: React.FC = () => {
     }
   };
 
-  // Download / View Real Verified Invoice PDF File
+  // Download / View Real Verified Invoice File
   const handleDownloadInvoice = (rec: ServiceRecordItem) => {
-    const sampleInvoices = [
-      '/uploads/invoices/PAW_INV_31800.pdf',
-      '/uploads/invoices/PAW_INV_20450.pdf',
-      '/uploads/invoices/PAW_INV_10200.pdf',
-    ];
+    const resolvedUrl = resolveImageUrl(rec.invoiceUrl);
+    if (!resolvedUrl) {
+      showToast('No invoice file is attached to this service record.');
+      return;
+    }
 
-    let fileUrl = sampleInvoices[0];
-    if (rec.invoice?.fileName?.includes('20450')) fileUrl = sampleInvoices[1];
-    else if (rec.invoice?.fileName?.includes('10200')) fileUrl = sampleInvoices[2];
-
-    const hostBase = 'http://localhost:5000';
     const link = document.createElement('a');
-    link.href = `${hostBase}${fileUrl}`;
+    link.href = resolvedUrl;
     link.target = '_blank';
+    link.rel = 'noopener noreferrer';
     link.download = rec.invoice?.fileName || 'Verified_Invoice.pdf';
     document.body.appendChild(link);
     link.click();
@@ -998,7 +998,17 @@ export const ServiceHistoryPage: React.FC = () => {
                         type="button"
                         className="autocare-invoice-card"
                         onClick={() => handleDownloadInvoice(selectedRecord)}
-                        title={`Download or View ${selectedRecord.invoice.fileName}`}
+                        disabled={!selectedRecord.invoiceUrl}
+                        style={
+                          !selectedRecord.invoiceUrl
+                            ? { opacity: 0.65, cursor: 'not-allowed' }
+                            : undefined
+                        }
+                        title={
+                          selectedRecord.invoiceUrl
+                            ? `Download or View ${selectedRecord.invoice.fileName}`
+                            : 'No invoice file attached to this record'
+                        }
                       >
                         <div className="autocare-invoice-icon-box" aria-hidden="true">
                           {selectedRecord.isVerified ? (
