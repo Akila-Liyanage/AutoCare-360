@@ -13,14 +13,12 @@ import {
   AlertCircle
 } from 'lucide-react';
 import { useAuth } from '../../hooks/useAuth';
+import { resolveImageUrl } from '../../utils/imageUrl';
+import {
+  getUnreadCount,
+  NOTIFICATIONS_UPDATED_EVENT,
+} from '../../services/notificationService';
 import logoImg from '../../assets/auth/download (27) (1) 2.png';
-
-const resolveImageUrl = (img?: string): string | undefined => {
-  if (!img) return undefined;
-  if (img.startsWith('http://') || img.startsWith('https://') || img.startsWith('blob:')) return img;
-  const base = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000/api').replace(/\/api\/?$/, '');
-  return `${base}${img.startsWith('/') ? '' : '/'}${img}`;
-};
 
 export const Navbar: React.FC = () => {
   const { user, isAuthenticated, logout } = useAuth();
@@ -32,8 +30,46 @@ export const Navbar: React.FC = () => {
   const dropdownRef = useRef<HTMLDivElement>(null);
 
   const [failedAvatarUrl, setFailedAvatarUrl] = useState<string | null>(null);
+  const [unreadCount, setUnreadCount] = useState<number>(0);
   const userAvatarUrl = resolveImageUrl(user?.profileImage || user?.avatar);
   const showUserAvatar = !!userAvatarUrl && failedAvatarUrl !== userAvatarUrl;
+
+  // Fetch real backend unread notification count and stay synced with notification mutations
+  useEffect(() => {
+    let isMounted = true;
+
+    const refreshUnreadCount = async () => {
+      if (!isAuthenticated || !user) {
+        if (isMounted) setUnreadCount(0);
+        return;
+      }
+      try {
+        const count = await getUnreadCount();
+        if (isMounted) {
+          setUnreadCount(typeof count === 'number' && count > 0 ? count : 0);
+        }
+      } catch {
+        // Keep last valid state or 0 without showing a fake dot
+      }
+    };
+
+    refreshUnreadCount();
+
+    const handleNotificationsUpdated = (event: Event) => {
+      const customEvent = event as CustomEvent<{ unreadCount?: number }>;
+      if (typeof customEvent.detail?.unreadCount === 'number') {
+        setUnreadCount(Math.max(0, customEvent.detail.unreadCount));
+      } else {
+        refreshUnreadCount();
+      }
+    };
+
+    window.addEventListener(NOTIFICATIONS_UPDATED_EVENT, handleNotificationsUpdated);
+    return () => {
+      isMounted = false;
+      window.removeEventListener(NOTIFICATIONS_UPDATED_EVENT, handleNotificationsUpdated);
+    };
+  }, [isAuthenticated, user, location.pathname]);
 
   // Close profile dropdown on outside click
   useEffect(() => {
@@ -166,13 +202,29 @@ export const Navbar: React.FC = () => {
             <>
               {/* Notification Bell */}
               <Link
-                to={user?.role === 'garage' ? '/garage/notifications' : '/notifications'}
+                to={
+                  user?.role === 'admin'
+                    ? '/admin/notifications'
+                    : user?.role === 'garage'
+                      ? '/garage/notifications'
+                      : '/notifications'
+                }
                 className="autocare-nav-icon-btn"
-                aria-label="System Notifications"
-                title="Notifications"
+                aria-label={
+                  unreadCount > 0
+                    ? `Notifications (${unreadCount} unread)`
+                    : 'Notifications'
+                }
+                title={
+                  unreadCount > 0
+                    ? `Notifications (${unreadCount} unread)`
+                    : 'Notifications'
+                }
               >
                 <Bell size={19} />
-                <span className="autocare-nav-badge-dot" aria-hidden="true" />
+                {unreadCount > 0 && (
+                  <span className="autocare-nav-badge-dot" aria-hidden="true" />
+                )}
               </Link>
 
               {/* User Avatar Dropdown */}
@@ -270,13 +322,24 @@ export const Navbar: React.FC = () => {
 
                     <div className="autocare-profile-menu-divider" />
 
-                    <Link
-                      to="/profile"
-                      className="autocare-profile-menu-item"
-                      onClick={() => setDropdownOpen(false)}
-                    >
-                      <User size={16} /> My Profile
-                    </Link>
+                    {user?.role === 'owner' && (
+                      <Link
+                        to="/profile"
+                        className="autocare-profile-menu-item"
+                        onClick={() => setDropdownOpen(false)}
+                      >
+                        <User size={16} /> My Profile
+                      </Link>
+                    )}
+                    {user?.role === 'garage' && user.status === 'active' && (
+                      <Link
+                        to="/garage/profile"
+                        className="autocare-profile-menu-item"
+                        onClick={() => setDropdownOpen(false)}
+                      >
+                        <User size={16} /> Garage Profile
+                      </Link>
+                    )}
                     {user?.role === 'owner' && (
                       <Link
                         to="/vehicles"
@@ -410,13 +473,24 @@ export const Navbar: React.FC = () => {
                     <div style={{ fontSize: '12px', color: '#64748b' }}>{user.email}</div>
                   </div>
                 </div>
-                <Link
-                  to="/profile"
-                  className="autocare-mobile-link"
-                  onClick={() => setMobileMenuOpen(false)}
-                >
-                  My Profile
-                </Link>
+                {user?.role === 'owner' && (
+                  <Link
+                    to="/profile"
+                    className="autocare-mobile-link"
+                    onClick={() => setMobileMenuOpen(false)}
+                  >
+                    My Profile
+                  </Link>
+                )}
+                {user?.role === 'garage' && user.status === 'active' && (
+                  <Link
+                    to="/garage/profile"
+                    className="autocare-mobile-link"
+                    onClick={() => setMobileMenuOpen(false)}
+                  >
+                    Garage Profile
+                  </Link>
+                )}
                 {user?.role === 'garage' && user.status === 'active' && (
                   <Link
                     to="/garage/dashboard"

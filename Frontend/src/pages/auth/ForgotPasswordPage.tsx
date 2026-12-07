@@ -1,16 +1,29 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { KeyRound, ArrowRight, AlertCircle, CheckCircle2 } from 'lucide-react';
 import AuthLayout from '../../components/auth/AuthLayout';
 import authService from '../../services/authService';
+import {
+  clearAllRecoveryState,
+  saveRecoveryEmail,
+} from '../../utils/recoveryStateStorage';
 import carBg from '../../assets/auth/vehicle_owner_bg.jpg';
 
 export const ForgotPasswordPage: React.FC = () => {
   const navigate = useNavigate();
+  const redirectTimerRef = useRef<number | null>(null);
   const [email, setEmail] = useState<string>('');
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [apiSuccess, setApiSuccess] = useState<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (redirectTimerRef.current !== null) {
+        window.clearTimeout(redirectTimerRef.current);
+      }
+    };
+  }, []);
 
   const validate = (): boolean => {
     const trimmed = email.trim();
@@ -35,13 +48,18 @@ export const ForgotPasswordPage: React.FC = () => {
     if (!validate()) return;
 
     setIsSubmitting(true);
+    // Clear any prior account's stale recovery/reset state before starting a new request
+    clearAllRecoveryState();
     try {
-      const response = await authService.forgotPassword(email.trim());
+      const normalizedEmail = email.trim().toLowerCase();
+      const response = await authService.forgotPassword(normalizedEmail);
       setApiSuccess(response.message);
 
+      saveRecoveryEmail(normalizedEmail);
+
       // Transition to code verification screen with email prefilled
-      setTimeout(() => {
-        navigate('/verify-code', { state: { email: email.trim() } });
+      redirectTimerRef.current = window.setTimeout(() => {
+        navigate('/verify-code', { state: { email: normalizedEmail } });
       }, 900);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to send recovery code. Please try again.';

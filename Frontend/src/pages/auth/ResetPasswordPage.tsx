@@ -1,8 +1,13 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { Lock, Eye, EyeOff, CheckCircle2, AlertCircle, ArrowRight, ShieldCheck } from 'lucide-react';
 import AuthLayout from '../../components/auth/AuthLayout';
 import authService from '../../services/authService';
+import {
+  clearAllRecoveryState,
+  resolveVerifiedResetContext,
+  saveVerifiedResetSession,
+} from '../../utils/recoveryStateStorage';
 import carBg from '../../assets/auth/vehicle_owner_bg.jpg';
 
 interface LocationState {
@@ -13,8 +18,18 @@ interface LocationState {
 export const ResetPasswordPage: React.FC = () => {
   const location = useLocation();
   const state = (location.state as LocationState) || {};
-  const email = state.email || '';
-  const resetToken = state.resetToken || '';
+  const verifiedContext = resolveVerifiedResetContext(state);
+  const email = verifiedContext?.email || '';
+  const resetToken = verifiedContext?.resetToken || '';
+  const hasVerifiedSession = Boolean(email && resetToken);
+
+  useEffect(() => {
+    const stateEmail = typeof state.email === 'string' ? state.email.trim() : '';
+    const stateToken = typeof state.resetToken === 'string' ? state.resetToken.trim() : '';
+    if (stateEmail && stateToken) {
+      saveVerifiedResetSession(stateEmail, stateToken);
+    }
+  }, [state.email, state.resetToken]);
 
   const [newPassword, setNewPassword] = useState<string>('');
   const [confirmPassword, setConfirmPassword] = useState<string>('');
@@ -25,6 +40,7 @@ export const ResetPasswordPage: React.FC = () => {
   const [apiError, setApiError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [isSuccess, setIsSuccess] = useState<boolean>(false);
+  const [completedEmail, setCompletedEmail] = useState<string>('');
 
   const maskEmail = (raw: string): string => {
     if (!raw || !raw.includes('@')) return raw || 'your account';
@@ -71,10 +87,19 @@ export const ResetPasswordPage: React.FC = () => {
         newPassword,
       });
 
+      // Clear all temporary recovery keys immediately upon successful reset
+      setCompletedEmail(email);
+      clearAllRecoveryState();
+      setNewPassword('');
+      setConfirmPassword('');
+
       // Transition to Figma-aligned Reset Success view
       setIsSuccess(true);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to update password. Please try again.';
+      if (msg.toLowerCase().includes('expired') || msg.toLowerCase().includes('invalid')) {
+        clearAllRecoveryState();
+      }
       setApiError(msg);
     } finally {
       setIsSubmitting(false);
@@ -124,7 +149,7 @@ export const ResetPasswordPage: React.FC = () => {
               Credentials Updated
             </h2>
             <p style={{ fontSize: '13px', color: '#64748b', lineHeight: 1.5, margin: '0 0 24px' }}>
-              Your password for <strong>{maskEmail(email)}</strong> has been changed successfully. You can now sign in using your new password.
+              Your password for <strong>{maskEmail(completedEmail || email)}</strong> has been changed successfully. You can now sign in using your new password.
             </p>
 
             <Link
@@ -168,7 +193,7 @@ export const ResetPasswordPage: React.FC = () => {
         {/* Card Body */}
         <div className="autocare-auth-card-body">
           {/* Missing Session Alert */}
-          {(!email || !resetToken) && (
+          {!hasVerifiedSession && (
             <div
               className="autocare-dev-status-notice"
               style={{ background: '#fffbeb', borderColor: '#fde68a', color: '#b45309' }}
@@ -176,8 +201,12 @@ export const ResetPasswordPage: React.FC = () => {
             >
               <AlertCircle size={15} style={{ flexShrink: 0, marginTop: '1px' }} />
               <div>
-                <span>Recovery session details are missing. </span>
-                <Link to="/forgot-password" style={{ color: '#b45309', fontWeight: 600, textDecoration: 'underline' }}>
+                <span>Recovery session details are missing or expired. </span>
+                <Link
+                  to="/forgot-password"
+                  onClick={() => clearAllRecoveryState()}
+                  style={{ color: '#b45309', fontWeight: 600, textDecoration: 'underline' }}
+                >
                   Request a new verification code
                 </Link>
               </div>
@@ -215,7 +244,7 @@ export const ResetPasswordPage: React.FC = () => {
                     if (apiError) setApiError(null);
                   }}
                   autoComplete="new-password"
-                  disabled={isSubmitting}
+                  disabled={isSubmitting || !hasVerifiedSession}
                   required
                 />
                 <button
@@ -223,7 +252,7 @@ export const ResetPasswordPage: React.FC = () => {
                   className="autocare-eye-toggle"
                   onClick={() => setShowNewPassword((prev) => !prev)}
                   aria-label={showNewPassword ? 'Hide password' : 'Show password'}
-                  disabled={isSubmitting}
+                  disabled={isSubmitting || !hasVerifiedSession}
                 >
                   {showNewPassword ? <EyeOff size={16} /> : <Eye size={16} />}
                 </button>
@@ -253,7 +282,7 @@ export const ResetPasswordPage: React.FC = () => {
                     if (apiError) setApiError(null);
                   }}
                   autoComplete="new-password"
-                  disabled={isSubmitting}
+                  disabled={isSubmitting || !hasVerifiedSession}
                   required
                 />
                 <button
@@ -261,7 +290,7 @@ export const ResetPasswordPage: React.FC = () => {
                   className="autocare-eye-toggle"
                   onClick={() => setShowConfirmPassword((prev) => !prev)}
                   aria-label={showConfirmPassword ? 'Hide password' : 'Show password'}
-                  disabled={isSubmitting}
+                  disabled={isSubmitting || !hasVerifiedSession}
                 >
                   {showConfirmPassword ? <EyeOff size={16} /> : <Eye size={16} />}
                 </button>
@@ -282,7 +311,7 @@ export const ResetPasswordPage: React.FC = () => {
             <button
               type="submit"
               className="autocare-primary-button"
-              disabled={isSubmitting}
+              disabled={isSubmitting || !hasVerifiedSession}
               style={{ marginTop: '12px' }}
             >
               {isSubmitting ? (

@@ -16,6 +16,7 @@ import Navbar from '../../components/layout/Navbar';
 import Footer from '../../components/layout/Footer';
 import { useAuth } from '../../hooks/useAuth';
 import type { UserProfile } from '../../services/authService';
+import { resolveImageUrl } from '../../utils/imageUrl';
 import '../../styles/profile.css';
 
 interface FormState {
@@ -27,13 +28,6 @@ interface FormState {
   city: string;
   country: string;
 }
-
-const resolveImageUrl = (img?: string): string | undefined => {
-  if (!img) return undefined;
-  if (img.startsWith('http://') || img.startsWith('https://') || img.startsWith('blob:')) return img;
-  const base = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000/api').replace(/\/api\/?$/, '');
-  return `${base}${img.startsWith('/') ? '' : '/'}${img}`;
-};
 
 const EditProfileForm: React.FC<{ user: UserProfile }> = ({ user }) => {
   const navigate = useNavigate();

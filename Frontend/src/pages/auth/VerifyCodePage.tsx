@@ -1,8 +1,14 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { ShieldCheck, ArrowRight, AlertCircle, CheckCircle2, RotateCw } from 'lucide-react';
 import AuthLayout from '../../components/auth/AuthLayout';
 import authService from '../../services/authService';
+import {
+  clearAllRecoveryState,
+  readRecoveryEmail,
+  saveRecoveryEmail,
+  saveVerifiedResetSession,
+} from '../../utils/recoveryStateStorage';
 import carBg from '../../assets/auth/vehicle_owner_bg.jpg';
 
 interface LocationState {
@@ -12,8 +18,24 @@ interface LocationState {
 export const VerifyCodePage: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
+  const redirectTimerRef = useRef<number | null>(null);
   const state = (location.state as LocationState) || {};
-  const email = state.email || '';
+  const stateEmail = typeof state.email === 'string' ? state.email.trim().toLowerCase() : '';
+  const email = stateEmail || readRecoveryEmail();
+  const hasRecoveryContext = Boolean(email);
+
+  useEffect(() => {
+    if (!stateEmail) return;
+    saveRecoveryEmail(stateEmail);
+  }, [stateEmail]);
+
+  useEffect(() => {
+    return () => {
+      if (redirectTimerRef.current !== null) {
+        window.clearTimeout(redirectTimerRef.current);
+      }
+    };
+  }, []);
 
   const [code, setCode] = useState<string>('');
   const [error, setError] = useState<string | null>(null);
@@ -62,13 +84,19 @@ export const VerifyCodePage: React.FC = () => {
     setIsSubmitting(true);
     try {
       const response = await authService.verifyCode(email, code);
+      const resetToken = response?.data?.resetToken?.trim();
+      if (!resetToken) {
+        throw new Error('Verification did not return a valid reset session. Please try again.');
+      }
+
+      saveVerifiedResetSession(email, resetToken);
       setApiSuccess('Code verified successfully.');
 
-      setTimeout(() => {
+      redirectTimerRef.current = window.setTimeout(() => {
         navigate('/reset-password', {
           state: {
             email,
-            resetToken: response.data.resetToken,
+            resetToken,
           },
         });
       }, 700);
@@ -81,18 +109,14 @@ export const VerifyCodePage: React.FC = () => {
   };
 
   const handleResend = async () => {
-    if (countdown > 0 || isResending) return;
+    if (countdown > 0 || isResending || !hasRecoveryContext) return;
     setError(null);
     setApiSuccess(null);
-
-    if (!email) {
-      setError('Please restart recovery from the Forgot Password screen.');
-      return;
-    }
 
     setIsResending(true);
     try {
       const response = await authService.resendCode(email);
+      saveRecoveryEmail(email);
       setApiSuccess(response.message || 'A fresh verification code has been dispatched.');
       setCountdown(60);
       setCode('');
@@ -121,6 +145,26 @@ export const VerifyCodePage: React.FC = () => {
 
         {/* Card Body */}
         <div className="autocare-auth-card-body">
+          {!hasRecoveryContext && (
+            <div
+              className="autocare-dev-status-notice"
+              style={{ background: '#fffbeb', borderColor: '#fde68a', color: '#b45309', marginBottom: '12px' }}
+              role="alert"
+            >
+              <AlertCircle size={15} style={{ flexShrink: 0, marginTop: '1px' }} />
+              <div>
+                <span>No active password recovery session was found. </span>
+                <Link
+                  to="/forgot-password"
+                  onClick={() => clearAllRecoveryState()}
+                  style={{ color: '#b45309', fontWeight: 600, textDecoration: 'underline' }}
+                >
+                  Start password recovery
+                </Link>
+              </div>
+            </div>
+          )}
+
           <form className="autocare-login-form" onSubmit={handleVerify} noValidate>
             {/* 6-Digit Code Input */}
             <div className="autocare-form-field">
@@ -144,7 +188,7 @@ export const VerifyCodePage: React.FC = () => {
                   }}
                   value={code}
                   onChange={handleCodeChange}
-                  disabled={isSubmitting}
+                  disabled={isSubmitting || !hasRecoveryContext}
                   maxLength={6}
                   required
                 />
@@ -176,15 +220,15 @@ export const VerifyCodePage: React.FC = () => {
               <button
                 type="button"
                 onClick={handleResend}
-                disabled={countdown > 0 || isResending}
+                disabled={countdown > 0 || isResending || !hasRecoveryContext}
                 style={{
                   background: 'none',
                   border: 'none',
                   padding: 0,
                   fontSize: '11.5px',
                   fontWeight: 600,
-                  color: countdown > 0 ? 'var(--autocare-gray-400)' : 'var(--autocare-blue)',
-                  cursor: countdown > 0 ? 'default' : 'pointer',
+                  color: countdown > 0 || !hasRecoveryContext ? 'var(--autocare-gray-400)' : 'var(--autocare-blue)',
+                  cursor: countdown > 0 || !hasRecoveryContext ? 'default' : 'pointer',
                   display: 'flex',
                   alignItems: 'center',
                   gap: '4px',
@@ -211,7 +255,7 @@ export const VerifyCodePage: React.FC = () => {
             <button 
               type="submit" 
               className="autocare-primary-button" 
-              disabled={isSubmitting || code.length !== 6}
+              disabled={isSubmitting || code.length !== 6 || !hasRecoveryContext}
             >
               <span>{isSubmitting ? 'Verifying Code...' : 'Verify Code'}</span>
               <ArrowRight size={15} />
@@ -227,7 +271,11 @@ export const VerifyCodePage: React.FC = () => {
           </div>
           <p className="autocare-footer-register-prompt">
             Entered wrong email?
-            <Link to="/forgot-password" className="autocare-footer-register-link">
+            <Link
+              to="/forgot-password"
+              onClick={() => clearAllRecoveryState()}
+              className="autocare-footer-register-link"
+            >
               Try another email
             </Link>
           </p>

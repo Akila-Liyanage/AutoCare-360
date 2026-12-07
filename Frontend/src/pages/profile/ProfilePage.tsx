@@ -6,23 +6,18 @@ import {
   Car,
   Trash2,
   Info,
-  X
+  X,
+  LogOut,
 } from 'lucide-react';
 import Navbar from '../../components/layout/Navbar';
 import Footer from '../../components/layout/Footer';
 import { useAuth } from '../../hooks/useAuth';
 import { getMyVehicles, type Vehicle } from '../../services/vehicleService';
+import { resolveImageUrl } from '../../utils/imageUrl';
 import '../../styles/profile.css';
 
-const resolveImageUrl = (img?: string): string | undefined => {
-  if (!img) return undefined;
-  if (img.startsWith('http://') || img.startsWith('https://') || img.startsWith('blob:')) return img;
-  const base = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000/api').replace(/\/api\/?$/, '');
-  return `${base}${img.startsWith('/') ? '' : '/'}${img}`;
-};
-
 export const ProfilePage: React.FC = () => {
-  const { user, isAuthenticated, isLoading } = useAuth();
+  const { user, isAuthenticated, isLoading, logout } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -108,6 +103,11 @@ export const ProfilePage: React.FC = () => {
     );
   };
 
+  const handleLogout = () => {
+    logout();
+    navigate('/login', { replace: true });
+  };
+
   const roleLabel = user?.role === 'garage'
     ? 'Verified Garage'
     : user?.role === 'admin'
@@ -129,14 +129,36 @@ export const ProfilePage: React.FC = () => {
                 Manage your vehicle-owner identity, contact details, security and linked digital passports.
               </p>
             </div>
-            <button
-              type="button"
-              className="autocare-profile-edit-btn"
-              onClick={() => navigate('/profile/edit')}
-            >
-              <Pencil size={15} />
-              Edit profile
-            </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="autocare-profile-edit-btn"
+                onClick={() => navigate('/profile/edit')}
+              >
+                <Pencil size={15} />
+                Edit profile
+              </button>
+              <button
+                type="button"
+                onClick={handleLogout}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '7px',
+                  padding: '10px 16px',
+                  borderRadius: '10px',
+                  border: '1px solid #FECACA',
+                  background: '#FEF2F2',
+                  color: '#DC2626',
+                  fontWeight: 700,
+                  fontSize: '13.5px',
+                  cursor: 'pointer',
+                }}
+              >
+                <LogOut size={15} />
+                Logout
+              </button>
+            </div>
           </div>
 
           {/* Optional Action Notice */}
