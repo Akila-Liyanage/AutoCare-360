@@ -85,7 +85,7 @@ export const GarageLayout: React.FC<GarageLayoutProps> = ({
     };
   }, [mobileMenuOpen]);
 
-  // Figma 8 Navigation Items
+  // Garage Navigation Items
   const sidebarMenuItems: Array<{
     id: string;
     label: string;
@@ -96,6 +96,8 @@ export const GarageLayout: React.FC<GarageLayoutProps> = ({
       { id: 'Service records', label: 'Service records', path: '/garage/service-records' },
       { id: 'Generate quotation', label: 'Generate quotation', path: '/garage/quotations' },
       { id: 'Invoice generator', label: 'Invoice generator', path: '/garage/invoices' },
+      { id: 'Documents', label: 'Documents', path: '/garage/documents' },
+      { id: 'Sharing', label: 'Sharing', path: '/garage/sharing' },
       { id: 'Audit trail', label: 'Audit trail', path: '/garage/audit' },
       { id: 'Notifications', label: 'Notifications', path: '/garage/notifications' },
       { id: 'Profile', label: 'Profile', path: '/garage/profile' },
@@ -111,13 +113,17 @@ export const GarageLayout: React.FC<GarageLayoutProps> = ({
           ? 'Generate quotation'
           : location.pathname.startsWith('/garage/invoices')
             ? 'Invoice generator'
-            : location.pathname.startsWith('/garage/audit')
-              ? 'Audit trail'
-              : location.pathname.startsWith('/garage/notifications')
-                ? 'Notifications'
-                : location.pathname.startsWith('/garage/profile') || location.pathname.startsWith('/profile')
-                  ? 'Profile'
-                  : 'Overview');
+            : location.pathname.startsWith('/garage/documents')
+              ? 'Documents'
+              : location.pathname.startsWith('/garage/sharing')
+                ? 'Sharing'
+                : location.pathname.startsWith('/garage/audit')
+                ? 'Audit trail'
+                : location.pathname.startsWith('/garage/notifications')
+                  ? 'Notifications'
+                  : location.pathname.startsWith('/garage/profile')
+                    ? 'Profile'
+                    : 'Overview');
 
   const handleNavClick = (item: (typeof sidebarMenuItems)[0]) => {
     setMobileMenuOpen(false);
@@ -309,7 +315,13 @@ export const GarageLayout: React.FC<GarageLayoutProps> = ({
 
           <div className="autocare-garage-topbar-actions" style={{ gap: '16px' }}>
             <Link
-              to={user?.role === 'garage' ? '/garage/notifications' : '/notifications'}
+              to={
+                user?.role === 'admin'
+                  ? '/admin/notifications'
+                  : user?.role === 'garage'
+                    ? '/garage/notifications'
+                    : '/notifications'
+              }
               className="autocare-garage-notify-btn"
               aria-label="Garage Notifications"
               title="Notifications"

@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   CheckCircle2,
   Lock,
@@ -6,6 +7,7 @@ import {
   Info,
   Edit3,
   X,
+  LogOut,
 } from 'lucide-react';
 import GarageLayout from '../../components/layout/GarageLayout';
 import api from '../../services/api';
@@ -13,7 +15,8 @@ import { useAuth } from '../../hooks/useAuth';
 import '../../styles/garage-dashboard.css';
 
 export const GarageProfilePage: React.FC = () => {
-  const { user } = useAuth();
+  const { user, logout } = useAuth();
+  const navigate = useNavigate();
 
   const [profile, setProfile] = useState({
     fullName: user?.fullName || user?.displayName || 'Workshop Manager',
@@ -75,6 +78,11 @@ export const GarageProfilePage: React.FC = () => {
     }
   };
 
+  const handleLogout = () => {
+    logout();
+    navigate('/login', { replace: true });
+  };
+
   return (
     <GarageLayout activeItem="Profile" breadcrumbCurrent="Profile">
       {/* Page Title Row */}
@@ -115,27 +123,50 @@ export const GarageProfilePage: React.FC = () => {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setIsEditing(true)}
-          style={{
-            background: '#0056A2',
-            borderRadius: '7px',
-            padding: '9px 16px',
-            color: '#FFFFFF',
-            fontWeight: 700,
-            fontSize: '13.5px',
-            border: 'none',
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '8px',
-            cursor: 'pointer',
-            boxShadow: '0 2px 8px rgba(0, 86, 162, 0.22)',
-          }}
-        >
-          <Edit3 size={15} />
-          <span>Edit Profile</span>
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            onClick={() => setIsEditing(true)}
+            style={{
+              background: '#0056A2',
+              borderRadius: '7px',
+              padding: '9px 16px',
+              color: '#FFFFFF',
+              fontWeight: 700,
+              fontSize: '13.5px',
+              border: 'none',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '8px',
+              cursor: 'pointer',
+              boxShadow: '0 2px 8px rgba(0, 86, 162, 0.22)',
+            }}
+          >
+            <Edit3 size={15} />
+            <span>Edit Profile</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleLogout}
+            style={{
+              background: '#FEF2F2',
+              border: '1px solid #FECACA',
+              borderRadius: '7px',
+              padding: '9px 16px',
+              color: '#DC2626',
+              fontWeight: 700,
+              fontSize: '13.5px',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '8px',
+              cursor: 'pointer',
+            }}
+          >
+            <LogOut size={15} />
+            <span>Logout</span>
+          </button>
+        </div>
       </div>
 
       {successMsg && (

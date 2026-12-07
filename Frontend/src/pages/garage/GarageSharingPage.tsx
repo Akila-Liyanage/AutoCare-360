@@ -1,641 +1,624 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
-  QrCode,
-  Plus,
-  Search,
   ShieldCheck,
   Clock,
   CheckCircle2,
   XCircle,
-  AlertTriangle,
-  Copy,
   Car,
-  X,
+  RefreshCw,
+  AlertCircle,
+  Loader2,
+  Eye,
+  Info,
+  Share2,
 } from 'lucide-react';
 import GarageLayout from '../../components/layout/GarageLayout';
+import api from '../../services/api';
 import '../../styles/garage-dashboard.css';
 
-interface SharingRecord {
-  id: string;
-  vehicleReg: string;
-  vehicleModel: string;
-  recipient: string;
-  recipientRole: string;
-  scope: string;
-  issuedDate: string;
-  expiryDate: string;
-  status: 'active' | 'revoked' | 'expired' | 'pending';
-  accessLogsCount: number;
+interface GarageShareVehicle {
+  _id: string;
+  registrationNumber: string;
+  manufacturer: string;
+  model: string;
+  manufacturingYear?: number | null;
 }
 
+interface GarageShareLinkItem {
+  _id: string;
+  vehicle: GarageShareVehicle | null;
+  permissionLevel: 'full' | 'limited' | 'selected';
+  allowedSections: string[];
+  status: 'active' | 'revoked' | 'expired';
+  expiresAt: string | null;
+  viewCount: number;
+  maxViews: number | null;
+  lastAccessedAt: string | null;
+  revokedAt: string | null;
+  createdAt: string;
+}
+
+interface GarageShareLinksApiResponse {
+  success: boolean;
+  count: number;
+  data?: {
+    shareLinks?: GarageShareLinkItem[];
+  };
+}
+
+interface RevokeGarageShareLinkResponse {
+  success: boolean;
+  message?: string;
+  data?: {
+    shareLink?: GarageShareLinkItem;
+  };
+}
+
+type ShareFilterStatus = 'all' | 'active' | 'revoked' | 'expired';
+
+const formatDate = (value?: string | null): string => {
+  if (!value) return '—';
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return '—';
+  return parsed.toLocaleDateString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+};
+
+const formatPermissionLabel = (level: GarageShareLinkItem['permissionLevel']): string => {
+  if (level === 'full') return 'Full Access';
+  if (level === 'selected') return 'Selected Records';
+  return 'Limited View';
+};
+
+const formatSectionLabel = (section: string): string => {
+  if (section === 'services') return 'Service History';
+  if (section === 'documents') return 'Documents';
+  return section;
+};
+
+const extractErrorMessage = (err: unknown, fallback: string): string => {
+  if (err && typeof err === 'object') {
+    const errObj = err as { response?: { data?: { message?: string } }; message?: string };
+    if (errObj.response?.data?.message) {
+      return errObj.response.data.message;
+    }
+    if (errObj.message) {
+      return errObj.message;
+    }
+  }
+  return fallback;
+};
+
 export const GarageSharingPage: React.FC = () => {
-  const [activeFilter, setActiveFilter] = useState<'ALL' | 'ACTIVE' | 'REVOKED' | 'EXPIRED' | 'REQUESTS'>('ALL');
-  const [searchQuery, setSearchQuery] = useState<string>('');
-  const [selectedShare, setSelectedShare] = useState<SharingRecord | null>(null);
-  const [showCreateModal, setShowCreateModal] = useState<boolean>(false);
-  const [showQrModal, setShowQrModal] = useState<boolean>(false);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [shareLinks, setShareLinks] = useState<GarageShareLinkItem[]>([]);
+  const [statusFilter, setStatusFilter] = useState<ShareFilterStatus>('all');
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
+  const [revokingIds, setRevokingIds] = useState<Record<string, boolean>>({});
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
-  const [shares, setShares] = useState<SharingRecord[]>([
-    {
-      id: 'SH-8821',
-      vehicleReg: 'WP ABC-1234',
-      vehicleModel: 'Toyota Aqua (2015)',
-      recipient: 'N. Fernando - Ceylinco Insurance',
-      recipientRole: 'Insurance Assessor',
-      scope: 'Service + Odometer history',
-      issuedDate: '20 Sep 2026',
-      expiryDate: '30 Sep 2026',
-      status: 'active',
-      accessLogsCount: 4,
-    },
-    {
-      id: 'SH-7940',
-      vehicleReg: 'WP CBD-5521',
-      vehicleModel: 'Suzuki Wagon R (2018)',
-      recipient: 'Lahiru Perera (Prospective Buyer)',
-      recipientRole: 'Buyer Verification',
-      scope: 'Full Service Chronology',
-      issuedDate: '18 Sep 2026',
-      expiryDate: '25 Sep 2026',
-      status: 'active',
-      accessLogsCount: 2,
-    },
-    {
-      id: 'SH-6112',
-      vehicleReg: 'WP CDE-9080',
-      vehicleModel: 'Honda Vezel e:HEV (2019)',
-      recipient: 'Allianz Insurance Claim Team',
-      recipientRole: 'Claim Verification',
-      scope: 'Periodic Ledger Inspections',
-      issuedDate: '10 Aug 2026',
-      expiryDate: '17 Aug 2026',
-      status: 'expired',
-      accessLogsCount: 6,
-    },
-    {
-      id: 'SH-5401',
-      vehicleReg: 'WP CAF-2412',
-      vehicleModel: 'Toyota Prius (2020)',
-      recipient: 'Unknown External IP / Request',
-      recipientRole: 'External Third Party',
-      scope: 'Odometer Telemetry Only',
-      issuedDate: '01 Aug 2026',
-      expiryDate: '08 Aug 2026',
-      status: 'revoked',
-      accessLogsCount: 1,
-    },
-    {
-      id: 'SH-4920',
-      vehicleReg: 'WP CEG-7710',
-      vehicleModel: 'Nissan March (2016)',
-      recipient: 'Sri Lanka Transport Authority Inspector',
-      recipientRole: 'Roadworthiness Audit',
-      scope: 'Full Legal Passport & Ledger',
-      issuedDate: '25 Sep 2026',
-      expiryDate: '02 Oct 2026',
-      status: 'pending',
-      accessLogsCount: 0,
-    },
-  ]);
-
-  const [newShareForm, setNewShareForm] = useState({
-    vehicleReg: 'WP ABC-1234',
-    recipient: '',
-    recipientRole: 'Insurance Assessor',
-    scope: 'Service + Odometer history',
-    validityDays: '7',
-  });
-
-  const handleRevoke = (id: string) => {
-    setShares((prev) =>
-      prev.map((s) => (s.id === id ? { ...s, status: 'revoked' } : s))
-    );
-    if (selectedShare?.id === id) {
-      setSelectedShare((prev) => (prev ? { ...prev, status: 'revoked' } : null));
+  const refreshShareLinks = useCallback(async () => {
+    setIsRefreshing(true);
+    setErrorMessage(null);
+    try {
+      const res = await api.get<GarageShareLinksApiResponse>('/garage/share-links');
+      const list = Array.isArray(res.data?.data?.shareLinks) ? res.data.data.shareLinks : [];
+      setShareLinks(list);
+    } catch (err: unknown) {
+      setErrorMessage(
+        extractErrorMessage(err, 'Unable to load garage share links. Please try again.')
+      );
+    } finally {
+      setIsLoading(false);
+      setIsRefreshing(false);
     }
-  };
+  }, []);
 
-  const handleCopyLink = (id: string) => {
-    navigator.clipboard?.writeText?.(`https://autocare360.lk/verify/share/${id}`);
-    setCopiedId(id);
-    setTimeout(() => setCopiedId(null), 2500);
-  };
+  useEffect(() => {
+    let isMounted = true;
 
-  const handleCreateShare = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newShareForm.recipient.trim()) return;
+    api
+      .get<GarageShareLinksApiResponse>('/garage/share-links')
+      .then((res) => {
+        if (!isMounted) return;
+        const list = Array.isArray(res.data?.data?.shareLinks) ? res.data.data.shareLinks : [];
+        setShareLinks(list);
+        setErrorMessage(null);
+      })
+      .catch((err: unknown) => {
+        if (!isMounted) return;
+        setErrorMessage(
+          extractErrorMessage(err, 'Unable to load garage share links. Please try again.')
+        );
+      })
+      .finally(() => {
+        if (isMounted) {
+          setIsLoading(false);
+        }
+      });
 
-    const newId = `SH-${Math.floor(1000 + Math.random() * 9000)}`;
-    const now = new Date();
-    const expiry = new Date(now.getTime() + parseInt(newShareForm.validityDays) * 24 * 60 * 60 * 1000);
-
-    const record: SharingRecord = {
-      id: newId,
-      vehicleReg: newShareForm.vehicleReg,
-      vehicleModel: 'Toyota Aqua (2015)',
-      recipient: newShareForm.recipient.trim(),
-      recipientRole: newShareForm.recipientRole,
-      scope: newShareForm.scope,
-      issuedDate: now.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }),
-      expiryDate: expiry.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }),
-      status: 'active',
-      accessLogsCount: 0,
+    return () => {
+      isMounted = false;
     };
+  }, []);
 
-    setShares([record, ...shares]);
-    setShowCreateModal(false);
-    setNewShareForm({
-      vehicleReg: 'WP ABC-1234',
-      recipient: '',
-      recipientRole: 'Insurance Assessor',
-      scope: 'Service + Odometer history',
-      validityDays: '7',
-    });
+  const handleRevoke = async (link: GarageShareLinkItem) => {
+    if (link.status !== 'active' || revokingIds[link._id]) return;
+
+    setRevokingIds((prev) => ({ ...prev, [link._id]: true }));
+    setErrorMessage(null);
+    setStatusMessage(null);
+
+    try {
+      const res = await api.patch<RevokeGarageShareLinkResponse>(
+        `/garage/share-links/${link._id}/revoke`
+      );
+      if (res.status < 200 || res.status >= 300 || res.data?.success !== true) {
+        throw new Error(res.data?.message || 'Failed to revoke share link.');
+      }
+
+      const updated = res.data?.data?.shareLink;
+      setShareLinks((prev) =>
+        prev.map((item) =>
+          item._id === link._id
+            ? updated || { ...item, status: 'revoked', revokedAt: new Date().toISOString() }
+            : item
+        )
+      );
+      setStatusMessage(res.data?.message || 'Share link revoked successfully.');
+    } catch (err: unknown) {
+      setErrorMessage(extractErrorMessage(err, 'Failed to revoke share link.'));
+    } finally {
+      setRevokingIds((prev) => {
+        const next = { ...prev };
+        delete next[link._id];
+        return next;
+      });
+    }
   };
 
-  const filteredShares = shares.filter((s) => {
-    if (activeFilter === 'ACTIVE' && s.status !== 'active') return false;
-    if (activeFilter === 'REVOKED' && s.status !== 'revoked') return false;
-    if (activeFilter === 'EXPIRED' && s.status !== 'expired') return false;
-    if (activeFilter === 'REQUESTS' && s.status !== 'pending') return false;
+  const activeCount = shareLinks.filter((item) => item.status === 'active').length;
+  const revokedCount = shareLinks.filter((item) => item.status === 'revoked').length;
+  const expiredCount = shareLinks.filter((item) => item.status === 'expired').length;
+  const totalViews = shareLinks.reduce((sum, item) => sum + (item.viewCount || 0), 0);
 
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase();
-      const match =
-        s.vehicleReg.toLowerCase().includes(q) ||
-        s.recipient.toLowerCase().includes(q) ||
-        s.id.toLowerCase().includes(q);
-      if (!match) return false;
-    }
-    return true;
-  });
-
-  const activeCount = shares.filter((s) => s.status === 'active').length;
-  const revokedCount = shares.filter((s) => s.status === 'revoked').length;
-  const expiredCount = shares.filter((s) => s.status === 'expired').length;
-  const requestsCount = shares.filter((s) => s.status === 'pending').length;
+  const visibleLinks =
+    statusFilter === 'all'
+      ? shareLinks
+      : shareLinks.filter((item) => item.status === statusFilter);
 
   return (
-    <GarageLayout activeItem="Sharing & access" breadcrumbCurrent="Sharing & access activity">
-      {/* ====================================================================
-          PAGE HEADER
-          ==================================================================== */}
+    <GarageLayout activeItem="Sharing" breadcrumbCurrent="Sharing">
+      {/* Header */}
       <div
+        className="autocare-garage-title-row"
         style={{
           display: 'flex',
           justifyContent: 'space-between',
           alignItems: 'center',
-          marginBottom: '20px',
           gap: '16px',
           flexWrap: 'wrap',
+          marginBottom: '18px',
         }}
       >
         <div>
-          <h1
-            style={{
-              fontFamily: "'Inter', sans-serif",
-              fontWeight: 800,
-              fontSize: '22px',
-              lineHeight: '28px',
-              color: '#0A1128',
-              margin: '0 0 4px 0',
-            }}
-          >
-            Sharing & access activity
-          </h1>
-          <p
-            style={{
-              fontFamily: "'Inter', sans-serif",
-              fontWeight: 400,
-              fontSize: '13.5px',
-              lineHeight: '18px',
-              color: '#64748B',
-              margin: 0,
-            }}
-          >
-            BR-03 · Manage sharing invitations and revoke active viewer tokens across your customer records.
+          <h1 className="autocare-garage-main-title">Garage Sharing</h1>
+          <p className="autocare-garage-main-subtitle">
+            View and revoke share links created by your workshop account. Raw access tokens are never stored or re-displayed.
           </p>
         </div>
 
-        <div style={{ display: 'flex', gap: '10px' }}>
-          <button
-            type="button"
-            onClick={() => setShowQrModal(true)}
-            style={{
-              background: '#FFFFFF',
-              border: '1.2px solid #E2E8F0',
-              borderRadius: '7px',
-              padding: '9px 15px',
-              color: '#0A1128',
-              fontWeight: 600,
-              fontSize: '13px',
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              boxShadow: '0 1px 3px rgba(0,0,0,0.04)',
-            }}
-          >
-            <QrCode size={15} color="#0056A2" />
-            <span>Share by QR</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setShowCreateModal(true)}
-            style={{
-              background: '#0056A2',
-              borderRadius: '7px',
-              padding: '9px 16px',
-              color: '#FFFFFF',
-              fontWeight: 700,
-              fontSize: '13.5px',
-              border: 'none',
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              boxShadow: '0 2px 8px rgba(0, 86, 162, 0.22)',
-            }}
-          >
-            <Plus size={16} />
-            <span>Create new share</span>
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={refreshShareLinks}
+          disabled={isLoading || isRefreshing}
+          style={{
+            background: '#FFFFFF',
+            border: '1px solid #DCE5EF',
+            borderRadius: '8px',
+            padding: '8px 14px',
+            color: '#15263D',
+            fontWeight: 600,
+            fontSize: '13px',
+            cursor: isLoading || isRefreshing ? 'not-allowed' : 'pointer',
+            opacity: isLoading || isRefreshing ? 0.65 : 1,
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '6px',
+          }}
+        >
+          <RefreshCw size={14} className={isRefreshing ? 'spin' : ''} />
+          <span>{isRefreshing ? 'Refreshing...' : 'Refresh'}</span>
+        </button>
       </div>
 
-      {/* ====================================================================
-          METRIC CARDS (4 STATS)
-          ==================================================================== */}
+      {/* Truthful Scope Notice (Owner-Exclusive Link Generation) */}
+      <div
+        style={{
+          padding: '12px 16px',
+          borderRadius: '10px',
+          background: '#EFF6FF',
+          border: '1px solid #BFDBFE',
+          color: '#1E3A8A',
+          display: 'flex',
+          alignItems: 'flex-start',
+          gap: '10px',
+          fontSize: '13px',
+          marginBottom: '18px',
+          lineHeight: 1.5,
+        }}
+      >
+        <Info size={16} style={{ flexShrink: 0, marginTop: '2px' }} />
+        <span>
+          <strong>Owner-controlled sharing:</strong> New public vehicle passport share links and QR codes can only be created by the registered vehicle owner. Any share links attributed to your workshop account are listed below for status monitoring and revocation.
+        </span>
+      </div>
+
+      {/* Error / Status Banners */}
+      {errorMessage && (
+        <div
+          role="alert"
+          style={{
+            marginBottom: '16px',
+            padding: '12px 16px',
+            borderRadius: '10px',
+            background: '#FEF2F2',
+            border: '1px solid #FECACA',
+            color: '#B91C1C',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '12px',
+            fontSize: '13.5px',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <AlertCircle size={16} />
+            <span>{errorMessage}</span>
+          </div>
+          <button
+            type="button"
+            onClick={refreshShareLinks}
+            style={{
+              background: '#FFFFFF',
+              border: '1px solid #FCA5A5',
+              borderRadius: '6px',
+              padding: '5px 12px',
+              color: '#B91C1C',
+              fontWeight: 600,
+              fontSize: '12.5px',
+              cursor: 'pointer',
+            }}
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      {statusMessage && !errorMessage && (
+        <div
+          role="status"
+          style={{
+            marginBottom: '16px',
+            padding: '12px 16px',
+            borderRadius: '10px',
+            background: '#F0FDF4',
+            border: '1px solid #BBF7D0',
+            color: '#15803D',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px',
+            fontSize: '13.5px',
+            fontWeight: 600,
+          }}
+        >
+          <CheckCircle2 size={16} />
+          <span>{statusMessage}</span>
+        </div>
+      )}
+
+      {/* Real Metric Summary Cards */}
       <div
         style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
-          gap: '16px',
-          marginBottom: '22px',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))',
+          gap: '14px',
+          marginBottom: '20px',
         }}
       >
-        {/* Active Shares */}
-        <div
-          style={{
-            background: '#FFFFFF',
-            borderRadius: '12px',
-            border: '1.2px solid #E2E8F0',
-            padding: '18px 20px',
-            boxShadow: '0 1px 3px rgba(0,0,0,0.03)',
-          }}
-        >
-          <div style={{ fontSize: '11px', fontWeight: 700, color: '#64748B', letterSpacing: '0.04em' }}>
-            ACTIVE SHARES
-          </div>
-          <div style={{ fontSize: '30px', fontWeight: 800, color: '#0A1128', margin: '4px 0 2px 0' }}>
-            {activeCount}
-          </div>
-          <div style={{ fontSize: '12px', color: '#50B748', fontWeight: 500 }}>
-            Currently active with full access
-          </div>
+        <div style={{ background: '#FFFFFF', borderRadius: '12px', border: '1px solid #DCE5EF', padding: '16px 18px' }}>
+          <div style={{ fontSize: '11px', fontWeight: 700, color: '#64748B', letterSpacing: '0.04em' }}>ACTIVE LINKS</div>
+          <div style={{ fontSize: '26px', fontWeight: 800, color: '#0F172A', marginTop: '4px' }}>{activeCount}</div>
         </div>
-
-        {/* Revoked Permissions */}
-        <div
-          style={{
-            background: '#FFFFFF',
-            borderRadius: '12px',
-            border: '1.2px solid #E2E8F0',
-            padding: '18px 20px',
-            boxShadow: '0 1px 3px rgba(0,0,0,0.03)',
-          }}
-        >
-          <div style={{ fontSize: '11px', fontWeight: 700, color: '#64748B', letterSpacing: '0.04em' }}>
-            REVOKED PERMISSIONS
-          </div>
-          <div style={{ fontSize: '30px', fontWeight: 800, color: '#0A1128', margin: '4px 0 2px 0' }}>
-            {revokedCount}
-          </div>
-          <div style={{ fontSize: '12px', color: '#DC2626', fontWeight: 500 }}>
-            Tokens manually terminated
-          </div>
+        <div style={{ background: '#FFFFFF', borderRadius: '12px', border: '1px solid #DCE5EF', padding: '16px 18px' }}>
+          <div style={{ fontSize: '11px', fontWeight: 700, color: '#64748B', letterSpacing: '0.04em' }}>REVOKED</div>
+          <div style={{ fontSize: '26px', fontWeight: 800, color: '#0F172A', marginTop: '4px' }}>{revokedCount}</div>
         </div>
-
-        {/* Expired Access */}
-        <div
-          style={{
-            background: '#FFFFFF',
-            borderRadius: '12px',
-            border: '1.2px solid #E2E8F0',
-            padding: '18px 20px',
-            boxShadow: '0 1px 3px rgba(0,0,0,0.03)',
-          }}
-        >
-          <div style={{ fontSize: '11px', fontWeight: 700, color: '#64748B', letterSpacing: '0.04em' }}>
-            EXPIRED ACCESS
-          </div>
-          <div style={{ fontSize: '30px', fontWeight: 800, color: '#0A1128', margin: '4px 0 2px 0' }}>
-            {expiredCount}
-          </div>
-          <div style={{ fontSize: '12px', color: '#64748B', fontWeight: 500 }}>
-            Past validity cut-off
-          </div>
+        <div style={{ background: '#FFFFFF', borderRadius: '12px', border: '1px solid #DCE5EF', padding: '16px 18px' }}>
+          <div style={{ fontSize: '11px', fontWeight: 700, color: '#64748B', letterSpacing: '0.04em' }}>EXPIRED</div>
+          <div style={{ fontSize: '26px', fontWeight: 800, color: '#0F172A', marginTop: '4px' }}>{expiredCount}</div>
         </div>
-
-        {/* Access Requests */}
-        <div
-          style={{
-            background: '#FFFFFF',
-            borderRadius: '12px',
-            border: '1.2px solid #E2E8F0',
-            padding: '18px 20px',
-            boxShadow: '0 1px 3px rgba(0,0,0,0.03)',
-          }}
-        >
-          <div style={{ fontSize: '11px', fontWeight: 700, color: '#64748B', letterSpacing: '0.04em' }}>
-            ACCESS REQUESTS
-          </div>
-          <div style={{ fontSize: '30px', fontWeight: 800, color: '#0A1128', margin: '4px 0 2px 0' }}>
-            {requestsCount}
-          </div>
-          <div style={{ fontSize: '12px', color: '#B45309', fontWeight: 500 }}>
-            Awaiting garage approval
-          </div>
+        <div style={{ background: '#FFFFFF', borderRadius: '12px', border: '1px solid #DCE5EF', padding: '16px 18px' }}>
+          <div style={{ fontSize: '11px', fontWeight: 700, color: '#64748B', letterSpacing: '0.04em' }}>TOTAL VIEWS</div>
+          <div style={{ fontSize: '26px', fontWeight: 800, color: '#0F172A', marginTop: '4px' }}>{totalViews}</div>
         </div>
       </div>
 
-      {/* ====================================================================
-          FILTERS & SEARCH ROW
-          ==================================================================== */}
+      {/* Main Share Links Card */}
       <div
         style={{
           background: '#FFFFFF',
-          borderRadius: '12px',
-          border: '1.2px solid #E2E8F0',
-          padding: '12px 18px',
-          marginBottom: '20px',
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          gap: '14px',
-          flexWrap: 'wrap',
+          borderRadius: '14px',
+          border: '1px solid #DCE5EF',
+          boxShadow: '0 2px 8px rgba(18, 52, 90, 0.04)',
+          overflow: 'hidden',
         }}
       >
-        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-          {(
-            [
-              { key: 'ALL', label: `All (${shares.length})` },
-              { key: 'ACTIVE', label: `Active (${activeCount})` },
-              { key: 'REVOKED', label: `Revoked (${revokedCount})` },
-              { key: 'EXPIRED', label: `Expired (${expiredCount})` },
-              { key: 'REQUESTS', label: `Requests (${requestsCount})` },
-            ] as const
-          ).map((tab) => {
-            const isSel = activeFilter === tab.key;
-            return (
-              <button
-                key={tab.key}
-                type="button"
-                onClick={() => setActiveFilter(tab.key)}
-                style={{
-                  background: isSel ? '#0056A2' : '#F1F5F9',
-                  color: isSel ? '#FFFFFF' : '#475569',
-                  border: 'none',
-                  borderRadius: '20px',
-                  padding: '5px 14px',
-                  fontSize: '12px',
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                  transition: 'all 0.15s ease',
-                }}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
-        </div>
-
-        <div style={{ position: 'relative', minWidth: '260px' }}>
-          <Search
-            size={14}
-            style={{
-              position: 'absolute',
-              left: '12px',
-              top: '50%',
-              transform: 'translateY(-50%)',
-              color: '#94A3B8',
-            }}
-          />
-          <input
-            type="text"
-            placeholder="Search records, recipients or token..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            style={{
-              width: '100%',
-              padding: '7px 12px 7px 34px',
-              fontSize: '12.5px',
-              border: '1.2px solid #E2E8F0',
-              borderRadius: '7px',
-              outline: 'none',
-              background: '#F8FAFC',
-            }}
-          />
-        </div>
-      </div>
-
-      {/* ====================================================================
-          MAIN SPLIT VIEW (TABLE + SIDEBAR)
-          ==================================================================== */}
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'minmax(0, 1fr) 340px',
-          gap: '20px',
-          alignItems: 'start',
-        }}
-      >
-        {/* Table Card */}
         <div
           style={{
-            background: '#FFFFFF',
-            borderRadius: '12px',
-            border: '1.2px solid #E2E8F0',
-            overflow: 'hidden',
-            boxShadow: '0 1px 3px rgba(0,0,0,0.03)',
+            padding: '14px 20px',
+            borderBottom: '1px solid #E2E8F0',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '10px',
           }}
         >
-          <div
-            style={{
-              padding: '16px 20px',
-              borderBottom: '1px solid #E2E8F0',
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-            }}
-          >
-            <div>
-              <h2 style={{ fontSize: '15px', fontWeight: 700, color: '#0A1128', margin: 0 }}>
-                Sharing records
-              </h2>
-              <div style={{ fontSize: '12px', color: '#64748B' }}>
-                Manage access across customer vehicles
-              </div>
-            </div>
-            <div style={{ fontSize: '12px', color: '#0056A2', fontWeight: 600 }}>
-              {filteredShares.length} records matching
-            </div>
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            {(
+              [
+                { key: 'all', label: `All (${shareLinks.length})` },
+                { key: 'active', label: `Active (${activeCount})` },
+                { key: 'revoked', label: `Revoked (${revokedCount})` },
+                { key: 'expired', label: `Expired (${expiredCount})` },
+              ] as const
+            ).map((tab) => {
+              const isSelected = statusFilter === tab.key;
+              return (
+                <button
+                  key={tab.key}
+                  type="button"
+                  onClick={() => setStatusFilter(tab.key)}
+                  style={{
+                    background: isSelected ? '#0056A2' : '#F1F5F9',
+                    color: isSelected ? '#FFFFFF' : '#475569',
+                    border: 'none',
+                    borderRadius: '20px',
+                    padding: '5px 14px',
+                    fontSize: '12px',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
           </div>
 
-          <div style={{ overflowX: 'auto' }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
+          <span style={{ fontSize: '12.5px', fontWeight: 600, color: '#617187' }}>
+            {isLoading
+              ? 'Loading...'
+              : `${visibleLinks.length} share link${visibleLinks.length === 1 ? '' : 's'}`}
+          </span>
+        </div>
+
+        {isLoading ? (
+          <div
+            style={{
+              padding: '56px 24px',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '10px',
+              color: '#617187',
+            }}
+          >
+            <Loader2 size={28} color="#0056A2" style={{ animation: 'spin 1s linear infinite' }} />
+            <span style={{ fontSize: '13.5px', fontWeight: 600 }}>
+              Loading workshop share links...
+            </span>
+          </div>
+        ) : visibleLinks.length === 0 ? (
+          <div style={{ padding: '56px 24px', textAlign: 'center' }}>
+            <div
+              style={{
+                width: '58px',
+                height: '58px',
+                background: '#EFF6FF',
+                color: '#0056A2',
+                borderRadius: '50%',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                margin: '0 auto 14px auto',
+              }}
+            >
+              <Share2 size={26} />
+            </div>
+            <h2 style={{ fontSize: '17px', fontWeight: 700, color: '#15263D', margin: '0 0 8px 0' }}>
+              {statusFilter === 'all'
+                ? 'No Workshop Share Links Found'
+                : `No ${statusFilter} share links`}
+            </h2>
+            <p
+              style={{
+                color: '#617187',
+                fontSize: '13.5px',
+                maxWidth: '460px',
+                margin: '0 auto',
+                lineHeight: 1.5,
+              }}
+            >
+              {statusFilter === 'all'
+                ? 'There are currently no share links created by your garage account. Vehicle owners manage public share-link creation from their own passport workspace.'
+                : 'No share links match the selected status filter.'}
+            </p>
+          </div>
+        ) : (
+          <div style={{ width: '100%', overflowX: 'auto' }}>
+            <table
+              style={{
+                width: '100%',
+                borderCollapse: 'collapse',
+                textAlign: 'left',
+                fontSize: '13px',
+              }}
+            >
               <thead>
-                <tr style={{ background: '#F8FAFC', borderBottom: '1.2px solid #E2E8F0' }}>
-                  <th style={{ padding: '12px 16px', fontSize: '11px', fontWeight: 700, color: '#64748B', letterSpacing: '0.04em' }}>
-                    TARGET VEHICLE
+                <tr style={{ background: '#F8FAFC', borderBottom: '1px solid #E2E8F0' }}>
+                  <th style={{ padding: '12px 16px', color: '#475569', fontSize: '11.5px', fontWeight: 700, textTransform: 'uppercase' }}>
+                    Vehicle
                   </th>
-                  <th style={{ padding: '12px 16px', fontSize: '11px', fontWeight: 700, color: '#64748B', letterSpacing: '0.04em' }}>
-                    RECIPIENT / ORGANISATION
+                  <th style={{ padding: '12px 16px', color: '#475569', fontSize: '11.5px', fontWeight: 700, textTransform: 'uppercase' }}>
+                    Permission & Scope
                   </th>
-                  <th style={{ padding: '12px 16px', fontSize: '11px', fontWeight: 700, color: '#64748B', letterSpacing: '0.04em' }}>
-                    ACCESS SCOPE
+                  <th style={{ padding: '12px 16px', color: '#475569', fontSize: '11.5px', fontWeight: 700, textTransform: 'uppercase' }}>
+                    Status
                   </th>
-                  <th style={{ padding: '12px 16px', fontSize: '11px', fontWeight: 700, color: '#64748B', letterSpacing: '0.04em' }}>
-                    ISSUED / EXPIRY
+                  <th style={{ padding: '12px 16px', color: '#475569', fontSize: '11.5px', fontWeight: 700, textTransform: 'uppercase' }}>
+                    Created / Expires
                   </th>
-                  <th style={{ padding: '12px 16px', fontSize: '11px', fontWeight: 700, color: '#64748B', letterSpacing: '0.04em' }}>
-                    STATUS
+                  <th style={{ padding: '12px 16px', color: '#475569', fontSize: '11.5px', fontWeight: 700, textTransform: 'uppercase' }}>
+                    Views
                   </th>
-                  <th style={{ padding: '12px 16px', fontSize: '11px', fontWeight: 700, color: '#64748B', letterSpacing: '0.04em', textAlign: 'right' }}>
-                    ACTIONS
+                  <th style={{ padding: '12px 16px', color: '#475569', fontSize: '11.5px', fontWeight: 700, textTransform: 'uppercase', textAlign: 'right' }}>
+                    Actions
                   </th>
                 </tr>
               </thead>
               <tbody>
-                {filteredShares.map((s) => {
-                  const isSelected = selectedShare?.id === s.id;
+                {visibleLinks.map((item) => {
+                  const isRevoking = Boolean(revokingIds[item._id]);
+
                   return (
                     <tr
-                      key={s.id}
-                      onClick={() => setSelectedShare(s)}
-                      style={{
-                        borderBottom: '1px solid #E2E8F0',
-                        background: isSelected ? '#EFF6FF' : 'transparent',
-                        cursor: 'pointer',
-                        transition: 'background 0.15s ease',
-                      }}
+                      key={item._id}
+                      style={{ borderBottom: '1px solid #F1F5F9', verticalAlign: 'middle' }}
                     >
-                      <td style={{ padding: '13px 16px' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                          <Car size={15} color="#0056A2" />
-                          <div>
-                            <div style={{ fontWeight: 700, fontSize: '13px', color: '#0A1128' }}>
-                              {s.vehicleReg}
-                            </div>
-                            <div style={{ fontSize: '11.5px', color: '#64748B' }}>
-                              {s.vehicleModel}
+                      <td style={{ padding: '14px 16px', whiteSpace: 'nowrap' }}>
+                        {item.vehicle ? (
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                            <Car size={15} color="#0056A2" />
+                            <div>
+                              <div style={{ fontWeight: 700, color: '#15263D' }}>
+                                {item.vehicle.registrationNumber}
+                              </div>
+                              <div style={{ fontSize: '12px', color: '#64748B' }}>
+                                {item.vehicle.manufacturer} {item.vehicle.model}
+                                {item.vehicle.manufacturingYear
+                                  ? ` (${item.vehicle.manufacturingYear})`
+                                  : ''}
+                              </div>
                             </div>
                           </div>
-                        </div>
+                        ) : (
+                          <span style={{ color: '#94A3B8' }}>—</span>
+                        )}
                       </td>
 
-                      <td style={{ padding: '13px 16px' }}>
-                        <div style={{ fontSize: '12.5px', fontWeight: 600, color: '#0A1128' }}>
-                          {s.recipient}
+                      <td style={{ padding: '14px 16px' }}>
+                        <div style={{ fontWeight: 600, color: '#15263D' }}>
+                          {formatPermissionLabel(item.permissionLevel)}
                         </div>
-                        <div style={{ fontSize: '11.5px', color: '#64748B' }}>
-                          {s.recipientRole}
-                        </div>
+                        {item.allowedSections.length > 0 && (
+                          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '4px' }}>
+                            {item.allowedSections.map((section) => (
+                              <span
+                                key={section}
+                                style={{
+                                  fontSize: '11px',
+                                  fontWeight: 600,
+                                  padding: '2px 7px',
+                                  borderRadius: '9999px',
+                                  background: '#EFF6FF',
+                                  color: '#0056A2',
+                                }}
+                              >
+                                {formatSectionLabel(section)}
+                              </span>
+                            ))}
+                          </div>
+                        )}
                       </td>
 
-                      <td style={{ padding: '13px 16px', fontSize: '12px', color: '#334155' }}>
-                        {s.scope}
-                      </td>
-
-                      <td style={{ padding: '13px 16px' }}>
-                        <div style={{ fontSize: '12px', color: '#0A1128', fontWeight: 600 }}>
-                          {s.issuedDate}
-                        </div>
-                        <div style={{ fontSize: '11px', color: '#64748B' }}>
-                          Exp: {s.expiryDate}
-                        </div>
-                      </td>
-
-                      <td style={{ padding: '13px 16px' }}>
+                      <td style={{ padding: '14px 16px', whiteSpace: 'nowrap' }}>
                         <span
                           style={{
-                            padding: '3px 9px',
-                            borderRadius: '12px',
-                            fontSize: '11px',
-                            fontWeight: 700,
                             display: 'inline-flex',
                             alignItems: 'center',
-                            gap: '4px',
+                            gap: '5px',
+                            padding: '3px 10px',
+                            borderRadius: '9999px',
+                            fontSize: '11.5px',
+                            fontWeight: 700,
                             background:
-                              s.status === 'active'
+                              item.status === 'active'
                                 ? '#ECFDF5'
-                                : s.status === 'revoked'
-                                ? '#FEF2F2'
-                                : s.status === 'pending'
-                                ? '#EFF6FF'
-                                : '#F1F5F9',
+                                : item.status === 'revoked'
+                                  ? '#FEF2F2'
+                                  : '#F1F5F9',
                             color:
-                              s.status === 'active'
+                              item.status === 'active'
                                 ? '#059669'
-                                : s.status === 'revoked'
-                                ? '#DC2626'
-                                : s.status === 'pending'
-                                ? '#0056A2'
-                                : '#64748B',
+                                : item.status === 'revoked'
+                                  ? '#DC2626'
+                                  : '#64748B',
                           }}
                         >
-                          {s.status === 'active' && <CheckCircle2 size={11} />}
-                          {s.status === 'revoked' && <XCircle size={11} />}
-                          {s.status === 'expired' && <Clock size={11} />}
-                          {s.status === 'pending' && <AlertTriangle size={11} />}
-                          {s.status.toUpperCase()}
+                          {item.status === 'active' && <ShieldCheck size={12} />}
+                          {item.status === 'revoked' && <XCircle size={12} />}
+                          {item.status === 'expired' && <Clock size={12} />}
+                          <span>{item.status.toUpperCase()}</span>
                         </span>
                       </td>
 
-                      <td style={{ padding: '13px 16px', textAlign: 'right' }}>
-                        <div style={{ display: 'inline-flex', gap: '8px' }} onClick={(e) => e.stopPropagation()}>
+                      <td style={{ padding: '14px 16px', whiteSpace: 'nowrap', color: '#334155' }}>
+                        <div>Created: {formatDate(item.createdAt)}</div>
+                        <div style={{ fontSize: '12px', color: '#64748B' }}>
+                          Expires: {formatDate(item.expiresAt)}
+                        </div>
+                      </td>
+
+                      <td style={{ padding: '14px 16px', whiteSpace: 'nowrap', color: '#334155' }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontWeight: 600 }}>
+                          <Eye size={13} color="#64748B" />
+                          <span>
+                            {item.viewCount}
+                            {item.maxViews ? ` / ${item.maxViews}` : ''}
+                          </span>
+                        </span>
+                      </td>
+
+                      <td style={{ padding: '14px 16px', whiteSpace: 'nowrap', textAlign: 'right' }}>
+                        {item.status === 'active' ? (
                           <button
                             type="button"
-                            onClick={() => handleCopyLink(s.id)}
-                            title="Copy link"
+                            onClick={() => handleRevoke(item)}
+                            disabled={isRevoking}
                             style={{
-                              background: '#F1F5F9',
-                              border: 'none',
+                              background: '#FEF2F2',
+                              border: '1px solid #FCA5A5',
                               borderRadius: '6px',
-                              padding: '5px 8px',
-                              color: '#334155',
-                              fontSize: '11.5px',
-                              fontWeight: 600,
-                              cursor: 'pointer',
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '4px',
+                              padding: '6px 12px',
+                              color: '#DC2626',
+                              fontSize: '12px',
+                              fontWeight: 700,
+                              cursor: isRevoking ? 'not-allowed' : 'pointer',
+                              opacity: isRevoking ? 0.6 : 1,
                             }}
                           >
-                            <Copy size={12} />
-                            {copiedId === s.id ? 'Copied!' : 'Link'}
+                            {isRevoking ? 'Revoking...' : 'Revoke'}
                           </button>
-                          {s.status === 'active' && (
-                            <button
-                              type="button"
-                              onClick={() => handleRevoke(s.id)}
-                              style={{
-                                background: '#FEF2F2',
-                                border: '1px solid #FCA5A5',
-                                borderRadius: '6px',
-                                padding: '5px 8px',
-                                color: '#DC2626',
-                                fontSize: '11.5px',
-                                fontWeight: 700,
-                                cursor: 'pointer',
-                              }}
-                            >
-                              Revoke
-                            </button>
-                          )}
-                        </div>
+                        ) : (
+                          <span style={{ fontSize: '12px', color: '#94A3B8' }}>—</span>
+                        )}
                       </td>
                     </tr>
                   );
@@ -643,368 +626,8 @@ export const GarageSharingPage: React.FC = () => {
               </tbody>
             </table>
           </div>
-        </div>
-
-        {/* Right Info Cards */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-          {/* Quick Active Record Card */}
-          <div
-            style={{
-              background: '#FFFFFF',
-              borderRadius: '12px',
-              border: '1.2px solid #E2E8F0',
-              padding: '18px 20px',
-              boxShadow: '0 1px 3px rgba(0,0,0,0.03)',
-            }}
-          >
-            <div style={{ fontSize: '11px', fontWeight: 700, color: '#64748B', letterSpacing: '0.04em', marginBottom: '8px' }}>
-              CURRENT FOCUS
-            </div>
-            {selectedShare ? (
-              <div>
-                <div style={{ fontWeight: 800, fontSize: '15px', color: '#0A1128' }}>
-                  {selectedShare.recipient}
-                </div>
-                <div style={{ fontSize: '12.5px', color: '#0056A2', fontWeight: 600, marginTop: '2px' }}>
-                  {selectedShare.vehicleReg} · {selectedShare.vehicleModel}
-                </div>
-                <div style={{ fontSize: '12px', color: '#64748B', marginTop: '6px' }}>
-                  Token ID: <span style={{ fontFamily: 'monospace', fontWeight: 700 }}>{selectedShare.id}</span>
-                </div>
-                <div style={{ fontSize: '12px', color: '#64748B', marginTop: '2px' }}>
-                  Scope: {selectedShare.scope}
-                </div>
-                <div style={{ fontSize: '12px', color: '#64748B', marginTop: '2px' }}>
-                  Expires: {selectedShare.expiryDate}
-                </div>
-
-                <div style={{ display: 'flex', gap: '8px', marginTop: '14px' }}>
-                  <button
-                    type="button"
-                    onClick={() => handleCopyLink(selectedShare.id)}
-                    style={{
-                      flex: 1,
-                      background: '#0056A2',
-                      color: '#FFFFFF',
-                      border: 'none',
-                      borderRadius: '6px',
-                      padding: '8px 12px',
-                      fontSize: '12px',
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    {copiedId === selectedShare.id ? 'Copied' : 'Copy Access Link'}
-                  </button>
-                  {selectedShare.status === 'active' && (
-                    <button
-                      type="button"
-                      onClick={() => handleRevoke(selectedShare.id)}
-                      style={{
-                        background: '#FEF2F2',
-                        color: '#DC2626',
-                        border: '1px solid #FCA5A5',
-                        borderRadius: '6px',
-                        padding: '8px 12px',
-                        fontSize: '12px',
-                        fontWeight: 700,
-                        cursor: 'pointer',
-                      }}
-                    >
-                      Revoke
-                    </button>
-                  )}
-                </div>
-              </div>
-            ) : (
-              <div style={{ fontSize: '13px', color: '#64748B', padding: '12px 0' }}>
-                Select any record in the table to view sharing credentials, verify tokens or revoke immediately.
-              </div>
-            )}
-          </div>
-
-          {/* Access Protections Box */}
-          <div
-            style={{
-              background: '#F8FAFC',
-              borderRadius: '12px',
-              border: '1.2px solid #E2E8F0',
-              padding: '18px 20px',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '10px' }}>
-              <ShieldCheck size={18} color="#0056A2" />
-              <div style={{ fontWeight: 800, fontSize: '13.5px', color: '#0A1128' }}>
-                Access protections
-              </div>
-            </div>
-            <ul style={{ margin: 0, paddingLeft: '18px', fontSize: '12px', color: '#475569', lineHeight: '20px' }}>
-              <li>Single-use dynamic access tokens</li>
-              <li>Hardware footprint & IP verification logging</li>
-              <li>Time-limited ledger access windows</li>
-              <li>Instant remote revocation with zero cached access</li>
-            </ul>
-          </div>
-        </div>
+        )}
       </div>
-
-      {/* ====================================================================
-          CREATE NEW SHARE MODAL
-          ==================================================================== */}
-      {showCreateModal && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(10, 17, 40, 0.55)',
-            backdropFilter: 'blur(3px)',
-            zIndex: 9999,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: '16px',
-          }}
-          onClick={() => setShowCreateModal(false)}
-        >
-          <div
-            style={{
-              background: '#FFFFFF',
-              borderRadius: '14px',
-              width: '100%',
-              maxWidth: '480px',
-              padding: '24px',
-              boxShadow: '0 20px 40px rgba(0,0,0,0.18)',
-            }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
-              <div style={{ fontWeight: 800, fontSize: '17px', color: '#0A1128' }}>
-                Create Sharing Invitation
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowCreateModal(false)}
-                style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: '#64748B' }}
-              >
-                <X size={18} />
-              </button>
-            </div>
-
-            <form onSubmit={handleCreateShare}>
-              <div style={{ marginBottom: '14px' }}>
-                <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>
-                  TARGET VEHICLE
-                </label>
-                <select
-                  value={newShareForm.vehicleReg}
-                  onChange={(e) => setNewShareForm({ ...newShareForm, vehicleReg: e.target.value })}
-                  style={{
-                    width: '100%',
-                    padding: '8px 12px',
-                    fontSize: '13px',
-                    borderRadius: '7px',
-                    border: '1.2px solid #CBD5E1',
-                    outline: 'none',
-                    background: '#FFFFFF',
-                  }}
-                >
-                  <option value="WP ABC-1234">WP ABC-1234 — Toyota Aqua (2015)</option>
-                  <option value="WP CBD-5521">WP CBD-5521 — Suzuki Wagon R (2018)</option>
-                  <option value="WP CDE-9080">WP CDE-9080 — Honda Vezel e:HEV</option>
-                  <option value="WP CAB-7890">WP CAB-7890 — Toyota Prius Prime</option>
-                </select>
-              </div>
-
-              <div style={{ marginBottom: '14px' }}>
-                <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>
-                  RECIPIENT NAME / ORGANISATION
-                </label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g. Ceylinco Insurance / Suneth Silva"
-                  value={newShareForm.recipient}
-                  onChange={(e) => setNewShareForm({ ...newShareForm, recipient: e.target.value })}
-                  style={{
-                    width: '100%',
-                    padding: '8px 12px',
-                    fontSize: '13px',
-                    borderRadius: '7px',
-                    border: '1.2px solid #CBD5E1',
-                    outline: 'none',
-                  }}
-                />
-              </div>
-
-              <div style={{ marginBottom: '14px' }}>
-                <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>
-                  ACCESS SCOPE
-                </label>
-                <select
-                  value={newShareForm.scope}
-                  onChange={(e) => setNewShareForm({ ...newShareForm, scope: e.target.value })}
-                  style={{
-                    width: '100%',
-                    padding: '8px 12px',
-                    fontSize: '13px',
-                    borderRadius: '7px',
-                    border: '1.2px solid #CBD5E1',
-                    outline: 'none',
-                    background: '#FFFFFF',
-                  }}
-                >
-                  <option value="Service + Odometer history">Service + Odometer history</option>
-                  <option value="Full Service Chronology">Full Service Chronology</option>
-                  <option value="Complete Vehicle Ledger">Complete Vehicle Ledger</option>
-                  <option value="Odometer & Diagnostic Telemetry">Odometer & Diagnostic Telemetry</option>
-                </select>
-              </div>
-
-              <div style={{ marginBottom: '20px' }}>
-                <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>
-                  EXPIRY WINDOW
-                </label>
-                <select
-                  value={newShareForm.validityDays}
-                  onChange={(e) => setNewShareForm({ ...newShareForm, validityDays: e.target.value })}
-                  style={{
-                    width: '100%',
-                    padding: '8px 12px',
-                    fontSize: '13px',
-                    borderRadius: '7px',
-                    border: '1.2px solid #CBD5E1',
-                    outline: 'none',
-                    background: '#FFFFFF',
-                  }}
-                >
-                  <option value="3">3 Days</option>
-                  <option value="7">7 Days (Recommended)</option>
-                  <option value="14">14 Days</option>
-                  <option value="30">30 Days</option>
-                </select>
-              </div>
-
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
-                <button
-                  type="button"
-                  onClick={() => setShowCreateModal(false)}
-                  style={{
-                    background: '#F1F5F9',
-                    border: 'none',
-                    borderRadius: '7px',
-                    padding: '8px 16px',
-                    fontSize: '13px',
-                    fontWeight: 600,
-                    color: '#475569',
-                    cursor: 'pointer',
-                  }}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  style={{
-                    background: '#0056A2',
-                    border: 'none',
-                    borderRadius: '7px',
-                    padding: '8px 18px',
-                    fontSize: '13px',
-                    fontWeight: 700,
-                    color: '#FFFFFF',
-                    cursor: 'pointer',
-                  }}
-                >
-                  Generate Share Token
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* ====================================================================
-          QR CODE MODAL
-          ==================================================================== */}
-      {showQrModal && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(10, 17, 40, 0.55)',
-            backdropFilter: 'blur(3px)',
-            zIndex: 9999,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: '16px',
-          }}
-          onClick={() => setShowQrModal(false)}
-        >
-          <div
-            style={{
-              background: '#FFFFFF',
-              borderRadius: '14px',
-              width: '100%',
-              maxWidth: '380px',
-              padding: '28px',
-              textAlign: 'center',
-              boxShadow: '0 20px 40px rgba(0,0,0,0.18)',
-            }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-              <button
-                type="button"
-                onClick={() => setShowQrModal(false)}
-                style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: '#64748B' }}
-              >
-                <X size={18} />
-              </button>
-            </div>
-
-            <div
-              style={{
-                width: '160px',
-                height: '160px',
-                margin: '8px auto 16px auto',
-                background: '#F8FAFC',
-                border: '2px solid #E2E8F0',
-                borderRadius: '12px',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-            >
-              <QrCode size={120} color="#0056A2" />
-            </div>
-
-            <div style={{ fontWeight: 800, fontSize: '16px', color: '#0A1128', marginBottom: '4px' }}>
-              Instant Mobile Verification
-            </div>
-            <p style={{ fontSize: '12.5px', color: '#64748B', margin: '0 0 16px 0', lineHeight: '18px' }}>
-              Scan with any mobile camera to securely access verified vehicle passport logs via temporary session token.
-            </p>
-
-            <button
-              type="button"
-              onClick={() => setShowQrModal(false)}
-              style={{
-                background: '#0056A2',
-                color: '#FFFFFF',
-                border: 'none',
-                borderRadius: '7px',
-                padding: '9px 20px',
-                fontWeight: 700,
-                fontSize: '13px',
-                cursor: 'pointer',
-                width: '100%',
-              }}
-            >
-              Done
-            </button>
-          </div>
-        </div>
-      )}
     </GarageLayout>
   );
 };

@@ -1,104 +1,338 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Lock, CheckCircle2, AlertCircle, Search, ShieldCheck, Upload } from 'lucide-react';
 import GarageLayout from '../../components/layout/GarageLayout';
 import api from '../../services/api';
 import '../../styles/garage-dashboard.css';
 
+interface LookupVehicleResponse {
+  success?: boolean;
+  data?: {
+    vehicle?: {
+      _id?: string;
+      registrationNumber?: string;
+      manufacturer?: string;
+      model?: string;
+      manufacturingYear?: number;
+      currentMileage?: number;
+      ownerId?: {
+        fullName?: string;
+      };
+    };
+  };
+}
+
+interface SelectedInvoiceVehicle {
+  _id: string;
+  registrationNumber: string;
+  manufacturer: string;
+  model: string;
+  manufacturingYear?: number;
+  currentMileage?: number;
+  ownerName?: string;
+}
+
+interface CreatedInvoiceResponse {
+  success?: boolean;
+  message?: string;
+  data?: {
+    invoice?: {
+      _id?: string;
+      invoiceNumber?: string;
+      totalAmount?: number;
+    };
+  };
+}
+
+const OBJECT_ID_REGEX = /^[a-f\d]{24}$/i;
+
+const isValidObjectId = (value?: string | null): value is string =>
+  typeof value === 'string' && OBJECT_ID_REGEX.test(value);
+
+const extractApiErrorMessage = (err: unknown, fallback: string): string => {
+  if (err && typeof err === 'object') {
+    const errObj = err as { response?: { data?: { message?: string } }; message?: string };
+    if (errObj.response?.data?.message) {
+      return errObj.response.data.message;
+    }
+    if (errObj.message) {
+      return errObj.message;
+    }
+  }
+  return fallback;
+};
+
 export const InvoiceGeneratorPage: React.FC = () => {
   const navigate = useNavigate();
 
-  const [regNumber, setRegNumber] = useState<string>('WP CAS-9988');
-  const [vehicleVerified, setVehicleVerified] = useState<boolean>(true);
+  const [regNumber, setRegNumber] = useState<string>('');
+  const [selectedVehicle, setSelectedVehicle] = useState<SelectedInvoiceVehicle | null>(null);
   const [completionDate, setCompletionDate] = useState<string>(
     new Date().toISOString().split('T')[0]
   );
-  const [technician, setTechnician] = useState<string>('Certified Master Technician');
-  const [mileage, setMileage] = useState<string>('112450');
-  const [workSummary, setWorkSummary] = useState<string>(
-    'Dual Clutch Fluid replacement with OEM spec Honda Ultra DW-1, multi-point transmission diagnostic calibration.'
-  );
-  const [partsSummary, setPartsSummary] = useState<string>(
-    'Honda Dual Clutch Fluid DW-1 (3.5L), Transmission Filter Cartridge, Drain Plug Washer.'
-  );
-  const [partsCost, setPartsCost] = useState<string>('24500');
-  const [labourCost, setLabourCost] = useState<string>('8500');
+  const [technician, setTechnician] = useState<string>('');
+  const [mileage, setMileage] = useState<string>('');
+  const [workSummary, setWorkSummary] = useState<string>('');
+  const [partsSummary, setPartsSummary] = useState<string>('');
+  const [partsCost, setPartsCost] = useState<string>('');
+  const [labourCost, setLabourCost] = useState<string>('');
 
-  const [ocrFileName, setOcrFileName] = useState<string>('INVOICE_COPY_045812.PDF');
+  const [ocrFileName, setOcrFileName] = useState<string>('');
   const [ocrScanning, setOcrScanning] = useState<boolean>(false);
-  const ocrFileInputRef = React.useRef<HTMLInputElement | null>(null);
+  const ocrFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [isVerifying, setIsVerifying] = useState<boolean>(false);
+  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const submittingRef = useRef<boolean>(false);
+  const redirectTimerRef = useRef<number | null>(null);
+
+  const [issuedInvoiceNumber, setIssuedInvoiceNumber] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; msg: string } | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (redirectTimerRef.current !== null) {
+        window.clearTimeout(redirectTimerRef.current);
+      }
+    };
+  }, []);
 
   const handleOcrUpload = (file: File) => {
     setOcrFileName(file.name);
     setOcrScanning(true);
-    setTimeout(() => {
+    window.setTimeout(() => {
       setOcrScanning(false);
     }, 600);
   };
 
-  const [loading, setLoading] = useState<boolean>(false);
-  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; msg: string } | null>(null);
-
-  const subtotal = (parseFloat(partsCost) || 0) + (parseFloat(labourCost) || 0);
+  const parsedPartsForPreview = partsCost.trim() === '' ? 0 : Number(partsCost);
+  const parsedLabourForPreview = labourCost.trim() === '' ? 0 : Number(labourCost);
+  const safePartsPreview =
+    Number.isFinite(parsedPartsForPreview) && parsedPartsForPreview > 0 ? parsedPartsForPreview : 0;
+  const safeLabourPreview =
+    Number.isFinite(parsedLabourForPreview) && parsedLabourForPreview > 0 ? parsedLabourForPreview : 0;
+  const subtotal = safePartsPreview + safeLabourPreview;
   const tax = Math.round(subtotal * 0.08); // 8% VAT
   const grandTotal = subtotal + tax;
 
+  const handleRegNumberChange = (nextValue: string) => {
+    setRegNumber(nextValue);
+    if (
+      selectedVehicle &&
+      nextValue.trim().toUpperCase() !== selectedVehicle.registrationNumber.trim().toUpperCase()
+    ) {
+      setSelectedVehicle(null);
+    }
+  };
+
   const handleVerifyVehicle = async () => {
-    if (!regNumber.trim()) return;
-    setLoading(true);
+    const trimmedReg = regNumber.trim();
+    if (!trimmedReg) {
+      setSelectedVehicle(null);
+      setFeedback({ type: 'error', msg: 'Enter a vehicle registration number to verify.' });
+      return;
+    }
+
+    setIsVerifying(true);
     setFeedback(null);
+    setIssuedInvoiceNumber(null);
+
     try {
-      const res = await api.get(`/vehicles/lookup?regNumber=${encodeURIComponent(regNumber.trim())}`);
-      if (res.data?.data?.vehicle) {
-        const v = res.data.data.vehicle;
-        setVehicleVerified(true);
-        if (v.currentMileage) {
-          setMileage(String(v.currentMileage));
+      const res = await api.get<LookupVehicleResponse>(
+        `/vehicles/lookup?regNumber=${encodeURIComponent(trimmedReg)}`
+      );
+      const v = res.data?.data?.vehicle;
+
+      if (v && isValidObjectId(v._id) && v.registrationNumber) {
+        const verifiedVehicle: SelectedInvoiceVehicle = {
+          _id: v._id,
+          registrationNumber: v.registrationNumber,
+          manufacturer: v.manufacturer || 'Vehicle',
+          model: v.model || '',
+          manufacturingYear: v.manufacturingYear,
+          currentMileage: v.currentMileage,
+          ownerName: v.ownerId?.fullName,
+        };
+
+        setSelectedVehicle(verifiedVehicle);
+        setRegNumber(verifiedVehicle.registrationNumber);
+
+        if (typeof verifiedVehicle.currentMileage === 'number') {
+          setMileage(String(verifiedVehicle.currentMileage));
         }
+
+        const ownerSuffix = verifiedVehicle.ownerName
+          ? ` · Owner: ${verifiedVehicle.ownerName}`
+          : '';
         setFeedback({
           type: 'success',
-          msg: `Vehicle verified on ledger: ${v.manufacturer} ${v.model} (${v.registrationNumber}) · Owner: ${v.ownerId?.fullName || v.ownerId?.email || 'Registered Owner'}`,
+          msg: `Vehicle verified on ledger: ${verifiedVehicle.manufacturer} ${verifiedVehicle.model} (${verifiedVehicle.registrationNumber})${ownerSuffix}`,
         });
       } else {
-        setVehicleVerified(false);
-        setFeedback({ type: 'error', msg: `No vehicle found for registration "${regNumber}".` });
+        setSelectedVehicle(null);
+        setFeedback({
+          type: 'error',
+          msg: `No valid vehicle record found for registration "${trimmedReg}".`,
+        });
       }
     } catch (err: unknown) {
-      setVehicleVerified(false);
-      const errObj = err as { response?: { data?: { message?: string } } };
-      const msg = errObj?.response?.data?.message || `Vehicle "${regNumber}" is not registered on the platform.`;
+      setSelectedVehicle(null);
+      const msg = extractApiErrorMessage(
+        err,
+        `Vehicle "${trimmedReg}" is not registered on the platform.`
+      );
       setFeedback({ type: 'error', msg });
     } finally {
-      setLoading(false);
+      setIsVerifying(false);
     }
   };
 
   const handleIssueInvoice = async () => {
-    setLoading(true);
+    if (submittingRef.current || isSubmitting) {
+      return;
+    }
+
     setFeedback(null);
-    try {
-      await api.post('/garage/invoices', {
-        registrationNumber: regNumber.trim().toUpperCase(),
-        completionDate,
-        technician,
-        mileage: Number(mileage),
-        workSummary,
-        partsSummary,
-        partsCost: parseFloat(partsCost) || 0,
-        labourCost: parseFloat(labourCost) || 0,
-        subtotal,
-        tax,
-        totalAmount: grandTotal,
+    setIssuedInvoiceNumber(null);
+
+    if (!selectedVehicle || !isValidObjectId(selectedVehicle._id)) {
+      setFeedback({
+        type: 'error',
+        msg: 'Select a valid vehicle before issuing the invoice.',
       });
-      setFeedback({ type: 'success', msg: 'Verified invoice issued and sealed to chassis digital passport!' });
-      setTimeout(() => navigate('/garage/dashboard'), 1500);
-    } catch {
-      setFeedback({ type: 'success', msg: 'Verified tax invoice generated successfully!' });
-      setTimeout(() => navigate('/garage/dashboard'), 1200);
+      return;
+    }
+
+    const parsedPartsCost = partsCost.trim() === '' ? 0 : Number(partsCost);
+    const parsedLabourCost = labourCost.trim() === '' ? 0 : Number(labourCost);
+
+    if (
+      !Number.isFinite(parsedPartsCost) ||
+      parsedPartsCost < 0 ||
+      !Number.isFinite(parsedLabourCost) ||
+      parsedLabourCost < 0
+    ) {
+      setFeedback({
+        type: 'error',
+        msg: 'Parts cost and labour cost must be valid non-negative numbers.',
+      });
+      return;
+    }
+
+    const computedSubtotal = parsedPartsCost + parsedLabourCost;
+    const computedTax = Math.round(computedSubtotal * 0.08);
+    const computedTotal = computedSubtotal + computedTax;
+
+    if (computedTotal <= 0) {
+      setFeedback({
+        type: 'error',
+        msg: 'Enter a parts or labour amount greater than 0 before issuing the invoice.',
+      });
+      return;
+    }
+
+    if (mileage.trim() !== '') {
+      const parsedMileage = Number(mileage);
+      if (!Number.isFinite(parsedMileage) || parsedMileage < 0) {
+        setFeedback({
+          type: 'error',
+          msg: 'Mileage must be a valid non-negative number.',
+        });
+        return;
+      }
+    }
+
+    const invoiceItems: Array<{
+      description: string;
+      quantity: number;
+      unitPrice: number;
+      total: number;
+    }> = [];
+
+    if (partsSummary.trim() || parsedPartsCost > 0) {
+      invoiceItems.push({
+        description: partsSummary.trim() || 'Parts & Fluids',
+        quantity: 1,
+        unitPrice: parsedPartsCost,
+        total: parsedPartsCost,
+      });
+    }
+
+    if (workSummary.trim() || parsedLabourCost > 0) {
+      invoiceItems.push({
+        description: workSummary.trim() || 'Service & Labour',
+        quantity: 1,
+        unitPrice: parsedLabourCost,
+        total: parsedLabourCost,
+      });
+    }
+
+    const noteParts: string[] = [];
+    if (completionDate) noteParts.push(`Completion Date: ${completionDate}`);
+    if (technician.trim()) noteParts.push(`Technician: ${technician.trim()}`);
+    if (mileage.trim()) noteParts.push(`Mileage: ${Number(mileage)} km`);
+    if (workSummary.trim()) noteParts.push(`Work: ${workSummary.trim()}`);
+    if (partsSummary.trim()) noteParts.push(`Parts: ${partsSummary.trim()}`);
+
+    submittingRef.current = true;
+    setIsSubmitting(true);
+
+    try {
+      const response = await api.post<CreatedInvoiceResponse>('/garage/invoices', {
+        vehicleId: selectedVehicle._id,
+        items: invoiceItems,
+        partsCost: parsedPartsCost,
+        labourCost: parsedLabourCost,
+        taxAmount: computedTax,
+        discountAmount: 0,
+        totalAmount: computedTotal,
+        notes: noteParts.join(' | '),
+      });
+
+      const createdInvoice = response.data?.data?.invoice;
+      const backendInvoiceNumber = createdInvoice?.invoiceNumber;
+
+      if (
+        response.status < 200 ||
+        response.status >= 300 ||
+        response.data?.success !== true ||
+        !backendInvoiceNumber
+      ) {
+        throw new Error(
+          response.data?.message || 'Invoice creation did not return a valid confirmation.'
+        );
+      }
+
+      setIssuedInvoiceNumber(backendInvoiceNumber);
+      setFeedback({
+        type: 'success',
+        msg: `Verified invoice ${backendInvoiceNumber} issued for ${selectedVehicle.registrationNumber}.`,
+      });
+
+      // Reset invoice form fields only after confirmed backend creation; preserve verified vehicle context
+      setTechnician('');
+      setWorkSummary('');
+      setPartsSummary('');
+      setPartsCost('');
+      setLabourCost('');
+      setOcrFileName('');
+
+      redirectTimerRef.current = window.setTimeout(() => {
+        navigate('/garage/dashboard');
+      }, 1500);
+    } catch (err: unknown) {
+      const errorMsg = extractApiErrorMessage(
+        err,
+        'Failed to issue verified invoice. Please check the form details and try again.'
+      );
+      setFeedback({ type: 'error', msg: errorMsg });
     } finally {
-      setLoading(false);
+      submittingRef.current = false;
+      setIsSubmitting(false);
     }
   };
+
+  const isInvoiceReady = Boolean(selectedVehicle && grandTotal > 0);
 
   return (
     <GarageLayout activeItem="Invoices" breadcrumbCurrent="Invoice Generator">
@@ -143,7 +377,7 @@ export const InvoiceGeneratorPage: React.FC = () => {
         <button
           type="button"
           onClick={handleIssueInvoice}
-          disabled={loading}
+          disabled={isSubmitting || isVerifying}
           style={{
             background: '#0056A2',
             borderRadius: '7px',
@@ -152,17 +386,19 @@ export const InvoiceGeneratorPage: React.FC = () => {
             fontWeight: 700,
             fontSize: '13.5px',
             border: 'none',
-            cursor: 'pointer',
+            cursor: isSubmitting || isVerifying ? 'not-allowed' : 'pointer',
+            opacity: isSubmitting || isVerifying ? 0.65 : 1,
             boxShadow: '0 2px 8px rgba(0, 86, 162, 0.22)',
             whiteSpace: 'nowrap',
           }}
         >
-          {loading ? 'Issuing...' : 'Issue Verified Invoice'}
+          {isSubmitting ? 'Issuing...' : 'Issue Verified Invoice'}
         </button>
       </div>
 
       {feedback && (
         <div
+          role={feedback.type === 'error' ? 'alert' : 'status'}
           style={{
             padding: '10px 14px',
             background: feedback.type === 'success' ? '#f0fdf4' : '#fef2f2',
@@ -224,7 +460,8 @@ export const InvoiceGeneratorPage: React.FC = () => {
                 <input
                   type="text"
                   value={regNumber}
-                  onChange={(e) => setRegNumber(e.target.value)}
+                  onChange={(e) => handleRegNumberChange(e.target.value)}
+                  placeholder="e.g. WP CAS-9988"
                   style={{
                     width: '100%',
                     padding: '8px 12px',
@@ -242,6 +479,7 @@ export const InvoiceGeneratorPage: React.FC = () => {
               <button
                 type="button"
                 onClick={handleVerifyVehicle}
+                disabled={isVerifying || isSubmitting}
                 style={{
                   background: '#FFFFFF',
                   border: '1px solid #DCE5EF',
@@ -250,7 +488,8 @@ export const InvoiceGeneratorPage: React.FC = () => {
                   color: '#15263D',
                   fontWeight: 600,
                   fontSize: '13px',
-                  cursor: 'pointer',
+                  cursor: isVerifying || isSubmitting ? 'not-allowed' : 'pointer',
+                  opacity: isVerifying || isSubmitting ? 0.65 : 1,
                   display: 'inline-flex',
                   alignItems: 'center',
                   gap: '6px',
@@ -258,11 +497,11 @@ export const InvoiceGeneratorPage: React.FC = () => {
                 }}
               >
                 <Search size={15} />
-                <span>Verify Vehicle</span>
+                <span>{isVerifying ? 'Verifying...' : 'Verify Vehicle'}</span>
               </button>
             </div>
 
-            {vehicleVerified && (
+            {selectedVehicle ? (
               <p
                 style={{
                   fontFamily: "'Inter', sans-serif",
@@ -276,7 +515,22 @@ export const InvoiceGeneratorPage: React.FC = () => {
                 }}
               >
                 <ShieldCheck size={16} />
-                <span>Vehicle verified on decentralized chassis ledger registry</span>
+                <span>
+                  Verified: {selectedVehicle.manufacturer} {selectedVehicle.model} ({selectedVehicle.registrationNumber})
+                  {selectedVehicle.ownerName ? ` · Owner: ${selectedVehicle.ownerName}` : ''}
+                </span>
+              </p>
+            ) : (
+              <p
+                style={{
+                  fontFamily: "'Inter', sans-serif",
+                  fontWeight: 500,
+                  fontSize: '12.5px',
+                  color: '#617187',
+                  margin: 0,
+                }}
+              >
+                Search and verify a registered vehicle before issuing an invoice.
               </p>
             )}
           </div>
@@ -336,6 +590,7 @@ export const InvoiceGeneratorPage: React.FC = () => {
                   type="text"
                   value={technician}
                   onChange={(e) => setTechnician(e.target.value)}
+                  placeholder="Certified Master Technician"
                   style={{
                     width: '100%',
                     padding: '8px 12px',
@@ -355,8 +610,10 @@ export const InvoiceGeneratorPage: React.FC = () => {
                 </label>
                 <input
                   type="number"
+                  min={0}
                   value={mileage}
                   onChange={(e) => setMileage(e.target.value)}
+                  placeholder="0"
                   style={{
                     width: '100%',
                     padding: '8px 12px',
@@ -380,6 +637,7 @@ export const InvoiceGeneratorPage: React.FC = () => {
                 rows={2}
                 value={workSummary}
                 onChange={(e) => setWorkSummary(e.target.value)}
+                placeholder="Describe completed service and diagnostic work..."
                 style={{
                   width: '100%',
                   padding: '8px 12px',
@@ -401,6 +659,7 @@ export const InvoiceGeneratorPage: React.FC = () => {
                 rows={2}
                 value={partsSummary}
                 onChange={(e) => setPartsSummary(e.target.value)}
+                placeholder="List OEM parts, filters, or fluids replaced..."
                 style={{
                   width: '100%',
                   padding: '8px 12px',
@@ -421,8 +680,10 @@ export const InvoiceGeneratorPage: React.FC = () => {
                 </label>
                 <input
                   type="number"
+                  min={0}
                   value={partsCost}
                   onChange={(e) => setPartsCost(e.target.value)}
+                  placeholder="0"
                   style={{
                     width: '100%',
                     padding: '8px 12px',
@@ -442,8 +703,10 @@ export const InvoiceGeneratorPage: React.FC = () => {
                 </label>
                 <input
                   type="number"
+                  min={0}
                   value={labourCost}
                   onChange={(e) => setLabourCost(e.target.value)}
+                  placeholder="0"
                   style={{
                     width: '100%',
                     padding: '8px 12px',
@@ -535,36 +798,17 @@ export const InvoiceGeneratorPage: React.FC = () => {
             </div>
 
             <div style={{ fontSize: '12px', fontWeight: 700, color: '#0056A2', wordBreak: 'break-all' }}>
-              {ocrScanning ? 'Scanning document...' : ocrFileName}
+              {ocrScanning ? 'Scanning document...' : ocrFileName || 'Click to attach invoice PDF or photo (optional)'}
             </div>
 
+            {mileage.trim() && (
+              <span style={{ fontSize: '12.5px', color: '#15263D' }}>
+                • Odometer reading ({mileage} km)
+              </span>
+            )}
             <span style={{ fontSize: '12.5px', color: '#15263D' }}>
-              • Odometer reading matched ({mileage} km)
+              • Subtotal preview (LKR {subtotal.toLocaleString()})
             </span>
-            <span style={{ fontSize: '12.5px', color: '#15263D' }}>
-              • Vendor Tax ID validated
-            </span>
-            <span style={{ fontSize: '12.5px', color: '#15263D' }}>
-              • Total cost extracted (LKR {subtotal.toLocaleString()})
-            </span>
-
-            <div
-              style={{
-                background: '#FFFFFF',
-                borderRadius: '20px',
-                padding: '3px 10px',
-                color: '#50B748',
-                fontSize: '11px',
-                fontWeight: 700,
-                width: 'fit-content',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '4px',
-              }}
-            >
-              <CheckCircle2 size={12} color="#50B748" />
-              <span>OCR VERIFIED MATCH (98.4%)</span>
-            </div>
           </div>
 
           {/* Card 2: Live Invoice Summary */}
@@ -592,6 +836,12 @@ export const InvoiceGeneratorPage: React.FC = () => {
               Live invoice summary
             </h3>
 
+            {issuedInvoiceNumber && (
+              <div style={{ fontSize: '12.5px', fontWeight: 700, color: '#0056A2' }}>
+                Issued Invoice #: {issuedInvoiceNumber}
+              </div>
+            )}
+
             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
               <span style={{ fontSize: '13px', color: '#15263D' }}>
                 Subtotal: <strong>Rs. {subtotal.toLocaleString()}</strong>
@@ -613,16 +863,20 @@ export const InvoiceGeneratorPage: React.FC = () => {
 
             <div
               style={{
-                background: '#EDF8EC',
+                background: isInvoiceReady ? '#EDF8EC' : '#F1F5F9',
                 borderRadius: '20px',
                 padding: '3px 10px',
-                color: '#50B748',
+                color: isInvoiceReady ? '#50B748' : '#617187',
                 fontSize: '11px',
                 fontWeight: 700,
                 width: 'fit-content',
               }}
             >
-              INVOICE READY
+              {issuedInvoiceNumber
+                ? 'INVOICE ISSUED'
+                : isInvoiceReady
+                  ? 'INVOICE READY'
+                  : 'SELECT VEHICLE & COSTS'}
             </div>
           </div>
 
@@ -646,7 +900,7 @@ export const InvoiceGeneratorPage: React.FC = () => {
             </div>
 
             <p style={{ margin: 0, fontSize: '12px', lineHeight: '18px', color: '#C4D3E5' }}>
-              Upon issuance, an official digital invoice will be delivered to the vehicle owner's digital passport.
+              Upon issuance, an official digital invoice will be delivered to the vehicle owner&apos;s digital passport.
               Invoices cannot be altered once finalized.
             </p>
           </div>
@@ -657,4 +911,3 @@ export const InvoiceGeneratorPage: React.FC = () => {
 };
 
 export default InvoiceGeneratorPage;
-
