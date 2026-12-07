@@ -9,15 +9,52 @@ import {
   type NotificationBadgeType
 } from './notificationsData';
 import {
-  getNotifications,
+  getNotificationsWithMeta,
+  getNotificationDrafts,
+  deleteNotificationDraft,
   markNotificationRead,
+  markAllNotificationsRead,
   markNotificationUnread,
   dismissNotification,
-  type BackendNotification
+  notifyUnreadCountUpdated,
+  type BackendNotification,
+  type NotificationDraft,
+  type NotificationFilters,
 } from '../../services/notificationService';
 import '../../styles/notifications.css';
 
-type FilterChip = 'all' | 'unread' | 'reminders' | 'system';
+type FilterChip = 'all' | 'unread' | 'reminders' | 'system' | 'drafts';
+
+interface InboxFilterState {
+  status: '' | 'unread' | 'read';
+  type: string;
+  priority: '' | 'low' | 'medium' | 'high';
+}
+
+const EMPTY_INBOX_FILTERS: InboxFilterState = {
+  status: '',
+  type: '',
+  priority: '',
+};
+
+const NOTIFICATION_TYPE_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
+  { value: '', label: 'All types' },
+  { value: 'service', label: 'Service activity' },
+  { value: 'Service reminder', label: 'Service reminder' },
+  { value: 'insurance_expiry', label: 'Insurance expiry' },
+  { value: 'revenue_license_expiry', label: 'Revenue license expiry' },
+  { value: 'emission_test_expiry', label: 'Emission test expiry' },
+  { value: 'System notice', label: 'System notice' },
+  { value: 'Other message', label: 'Other message' },
+];
+
+const toBackendFilterParams = (filters: InboxFilterState): NotificationFilters => {
+  const params: NotificationFilters = {};
+  if (filters.status) params.status = filters.status;
+  if (filters.type) params.type = filters.type;
+  if (filters.priority) params.priority = filters.priority;
+  return params;
+};
 
 /**
  * Maps a backend notification document into the frontend UI NotificationItem
@@ -126,13 +163,29 @@ const mapBackendNotification = (doc: BackendNotification): NotificationItem => {
 
 export const NotificationsPage: React.FC = () => {
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [drafts, setDrafts] = useState<NotificationDraft[]>([]);
+  const [globalUnreadCount, setGlobalUnreadCount] = useState<number>(0);
   const [activeChip, setActiveChip] = useState<FilterChip>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
+  // Real backend filter panel state (Inbox only; Drafts tab stays separate)
+  const [filtersOpen, setFiltersOpen] = useState<boolean>(false);
+  const [appliedFilters, setAppliedFilters] = useState<InboxFilterState>(EMPTY_INBOX_FILTERS);
+  const [pendingFilters, setPendingFilters] = useState<InboxFilterState>(EMPTY_INBOX_FILTERS);
+
   // Async API loading & error states
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [isMarkingAllRead, setIsMarkingAllRead] = useState<boolean>(false);
   const [apiError, setApiError] = useState<string | null>(null);
+
+  const activeFilterCount = useMemo(() => {
+    let c = 0;
+    if (appliedFilters.status) c += 1;
+    if (appliedFilters.type) c += 1;
+    if (appliedFilters.priority) c += 1;
+    return c;
+  }, [appliedFilters]);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -142,24 +195,36 @@ export const NotificationsPage: React.FC = () => {
   };
 
   /**
-   * Fetch live notifications from real backend API
+   * Fetch live notifications from real backend API with optional structural filters
    */
-  const loadNotifications = useCallback(async () => {
-    try {
-      setIsLoading(true);
-      setApiError(null);
-      const backendDocs = await getNotifications();
-      setNotifications(backendDocs.map(mapBackendNotification));
-    } catch (err: unknown) {
-      const msg =
-        err instanceof Error
-          ? err.message
-          : 'Failed to retrieve notifications. Please check your connection.';
-      setApiError(msg);
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
+  const loadNotifications = useCallback(
+    async (overrideFilters?: InboxFilterState) => {
+      const targetFilters = overrideFilters ?? appliedFilters;
+      try {
+        setIsLoading(true);
+        setApiError(null);
+        const [inboxResult, backendDrafts] = await Promise.all([
+          getNotificationsWithMeta(toBackendFilterParams(targetFilters)),
+          getNotificationDrafts().catch(() => [] as NotificationDraft[]),
+        ]);
+        const mapped = inboxResult.notifications.map(mapBackendNotification);
+        setNotifications(mapped);
+        setDrafts(backendDrafts);
+        setGlobalUnreadCount(inboxResult.unreadCount);
+        // Always sync Navbar with GLOBAL backend unread count (never filtered subset count)
+        notifyUnreadCountUpdated(inboxResult.unreadCount);
+      } catch (err: unknown) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Failed to retrieve notifications. Please check your connection.';
+        setApiError(msg);
+      } finally {
+        setIsLoading(false);
+      }
+    },
+    [appliedFilters]
+  );
 
   useEffect(() => {
     let isMounted = true;
@@ -168,9 +233,16 @@ export const NotificationsPage: React.FC = () => {
       try {
         setIsLoading(true);
         setApiError(null);
-        const backendDocs = await getNotifications();
+        const [inboxResult, backendDrafts] = await Promise.all([
+          getNotificationsWithMeta(),
+          getNotificationDrafts().catch(() => [] as NotificationDraft[]),
+        ]);
         if (isMounted) {
-          setNotifications(backendDocs.map(mapBackendNotification));
+          const mapped = inboxResult.notifications.map(mapBackendNotification);
+          setNotifications(mapped);
+          setDrafts(backendDrafts);
+          setGlobalUnreadCount(inboxResult.unreadCount);
+          notifyUnreadCountUpdated(inboxResult.unreadCount);
           setIsLoading(false);
         }
       } catch (err: unknown) {
@@ -191,6 +263,24 @@ export const NotificationsPage: React.FC = () => {
       isMounted = false;
     };
   }, []);
+
+  const handleApplyFilters = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const nextFilters: InboxFilterState = { ...pendingFilters };
+    setAppliedFilters(nextFilters);
+    if (activeChip === 'drafts') {
+      setActiveChip('all');
+    }
+    setFiltersOpen(false);
+    await loadNotifications(nextFilters);
+  };
+
+  const handleClearFilters = async () => {
+    setPendingFilters(EMPTY_INBOX_FILTERS);
+    setAppliedFilters(EMPTY_INBOX_FILTERS);
+    setFiltersOpen(false);
+    await loadNotifications(EMPTY_INBOX_FILTERS);
+  };
 
   // Dynamic counts
   const allCount = notifications.length;
@@ -221,11 +311,13 @@ export const NotificationsPage: React.FC = () => {
         await markNotificationUnread(id);
         showToast(`Marked "${item.title}" as unread.`);
       }
-      setNotifications((prev) =>
-        prev.map((n) =>
-          n.id === id ? { ...n, isUnread: !willBeRead } : n
-        )
+      const nextList = notifications.map((n) =>
+        n.id === id ? { ...n, isUnread: !willBeRead } : n
       );
+      setNotifications(nextList);
+      const nextGlobalUnread = Math.max(0, globalUnreadCount + (willBeRead ? -1 : 1));
+      setGlobalUnreadCount(nextGlobalUnread);
+      notifyUnreadCountUpdated(nextGlobalUnread);
     } catch (err: unknown) {
       const msg =
         err instanceof Error
@@ -235,11 +327,40 @@ export const NotificationsPage: React.FC = () => {
     }
   };
 
+  // Mark all unread notifications as read via backend API
+  const handleMarkAllRead = async () => {
+    if (globalUnreadCount === 0 || isMarkingAllRead) return;
+
+    try {
+      setIsMarkingAllRead(true);
+      const res = await markAllNotificationsRead();
+      setNotifications((prev) => prev.map((n) => ({ ...n, isUnread: false })));
+      setGlobalUnreadCount(0);
+      notifyUnreadCountUpdated(0);
+      showToast(res.message || 'All notifications marked as read.');
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Failed to mark all notifications as read.';
+      showToast(msg);
+    } finally {
+      setIsMarkingAllRead(false);
+    }
+  };
+
   // Dismiss notification
   const handleDismiss = async (id: string, title: string) => {
+    const dismissedItem = notifications.find((item) => item.id === id);
     try {
       await dismissNotification(id);
-      setNotifications((prev) => prev.filter((item) => item.id !== id));
+      const nextList = notifications.filter((item) => item.id !== id);
+      setNotifications(nextList);
+      if (dismissedItem?.isUnread) {
+        const nextGlobalUnread = Math.max(0, globalUnreadCount - 1);
+        setGlobalUnreadCount(nextGlobalUnread);
+        notifyUnreadCountUpdated(nextGlobalUnread);
+      }
       showToast(`Dismissed notification "${title}".`);
     } catch (err: unknown) {
       const msg =
@@ -249,6 +370,30 @@ export const NotificationsPage: React.FC = () => {
       showToast(msg);
     }
   };
+
+  // Delete saved draft
+  const handleDeleteDraft = async (draftId: string, title: string) => {
+    try {
+      await deleteNotificationDraft(draftId);
+      setDrafts((prev) => prev.filter((d) => d._id !== draftId));
+      showToast(`Deleted draft "${title || 'Untitled draft'}".`);
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error ? err.message : 'Failed to delete notification draft.';
+      showToast(msg);
+    }
+  };
+
+  const filteredDrafts = useMemo(() => {
+    if (!searchQuery.trim()) return drafts;
+    const q = searchQuery.toLowerCase().trim();
+    return drafts.filter(
+      (d) =>
+        (d.title || '').toLowerCase().includes(q) ||
+        (d.message || '').toLowerCase().includes(q) ||
+        (d.type || '').toLowerCase().includes(q)
+    );
+  }, [drafts, searchQuery]);
 
   // Filtered notifications by search query and active chip
   const filteredNotifications = useMemo(() => {
@@ -296,7 +441,7 @@ export const NotificationsPage: React.FC = () => {
           {/* Back Navigation */}
           <div style={{ marginBottom: '14px' }}>
             <Link
-              to="/vehicles"
+              to="/"
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
@@ -314,7 +459,7 @@ export const NotificationsPage: React.FC = () => {
               }}
             >
               <ArrowLeft size={16} />
-              <span>Back to My Vehicles</span>
+              <span>Back to Home</span>
             </Link>
           </div>
 
@@ -331,14 +476,22 @@ export const NotificationsPage: React.FC = () => {
               <button
                 type="button"
                 className="autocare-btn-notif-settings"
-                onClick={() =>
-                  showToast(
-                    'Notification preferences & dispatch channels will be configurable in the upcoming release.'
-                  )
-                }
+                onClick={handleMarkAllRead}
+                disabled={isLoading || isMarkingAllRead || globalUnreadCount === 0}
+                style={{
+                  opacity: isLoading || isMarkingAllRead || globalUnreadCount === 0 ? 0.55 : 1,
+                  cursor: isLoading || isMarkingAllRead || globalUnreadCount === 0 ? 'not-allowed' : 'pointer',
+                }}
+              >
+                {isMarkingAllRead ? 'Marking read...' : 'Mark All Read'}
+              </button>
+              <Link
+                to="/notifications/settings"
+                className="autocare-btn-notif-settings"
+                style={{ textDecoration: 'none' }}
               >
                 Notification settings
-              </button>
+              </Link>
               <Link
                 to="/notifications/create"
                 className="autocare-btn-schedule-notif"
@@ -366,14 +519,195 @@ export const NotificationsPage: React.FC = () => {
               />
               <button
                 type="button"
-                className="autocare-notif-filters-btn"
-                onClick={() =>
-                  showToast('Advanced filter toggles will be available in the upcoming release.')
-                }
+                className={`autocare-notif-filters-btn ${filtersOpen || activeFilterCount > 0 ? 'is-active' : ''}`}
+                aria-expanded={filtersOpen}
+                aria-controls="owner-notif-filter-panel"
+                onClick={() => {
+                  setPendingFilters(appliedFilters);
+                  setFiltersOpen((prev) => !prev);
+                }}
               >
-                Filters
+                {activeFilterCount > 0 ? `Filters (${activeFilterCount})` : 'Filters'}
               </button>
             </div>
+
+            {filtersOpen && (
+              <form
+                id="owner-notif-filter-panel"
+                onSubmit={handleApplyFilters}
+                style={{
+                  marginTop: '12px',
+                  padding: '16px',
+                  background: '#ffffff',
+                  border: '1px solid #cbd5e1',
+                  borderRadius: '12px',
+                  boxShadow: '0 4px 12px rgba(15, 23, 42, 0.06)',
+                }}
+              >
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+                    gap: '12px',
+                    marginBottom: '14px',
+                  }}
+                >
+                  <div>
+                    <label
+                      htmlFor="notif-filter-status"
+                      style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#475569', marginBottom: '6px' }}
+                    >
+                      Read Status
+                    </label>
+                    <select
+                      id="notif-filter-status"
+                      value={pendingFilters.status}
+                      onChange={(e) =>
+                        setPendingFilters((prev) => ({
+                          ...prev,
+                          status: e.target.value as InboxFilterState['status'],
+                        }))
+                      }
+                      style={{
+                        width: '100%',
+                        padding: '8px 10px',
+                        borderRadius: '8px',
+                        border: '1px solid #cbd5e1',
+                        fontSize: '13.5px',
+                        color: '#0f172a',
+                        background: '#ffffff',
+                      }}
+                    >
+                      <option value="">All</option>
+                      <option value="unread">Unread</option>
+                      <option value="read">Read</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="notif-filter-type"
+                      style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#475569', marginBottom: '6px' }}
+                    >
+                      Notification Type
+                    </label>
+                    <select
+                      id="notif-filter-type"
+                      value={pendingFilters.type}
+                      onChange={(e) =>
+                        setPendingFilters((prev) => ({ ...prev, type: e.target.value }))
+                      }
+                      style={{
+                        width: '100%',
+                        padding: '8px 10px',
+                        borderRadius: '8px',
+                        border: '1px solid #cbd5e1',
+                        fontSize: '13.5px',
+                        color: '#0f172a',
+                        background: '#ffffff',
+                      }}
+                    >
+                      {NOTIFICATION_TYPE_OPTIONS.map((opt) => (
+                        <option key={opt.value || 'all'} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="notif-filter-priority"
+                      style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#475569', marginBottom: '6px' }}
+                    >
+                      Priority
+                    </label>
+                    <select
+                      id="notif-filter-priority"
+                      value={pendingFilters.priority}
+                      onChange={(e) =>
+                        setPendingFilters((prev) => ({
+                          ...prev,
+                          priority: e.target.value as InboxFilterState['priority'],
+                        }))
+                      }
+                      style={{
+                        width: '100%',
+                        padding: '8px 10px',
+                        borderRadius: '8px',
+                        border: '1px solid #cbd5e1',
+                        fontSize: '13.5px',
+                        color: '#0f172a',
+                        background: '#ffffff',
+                      }}
+                    >
+                      <option value="">All priorities</option>
+                      <option value="high">High</option>
+                      <option value="medium">Medium</option>
+                      <option value="low">Low</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="autocare-btn-notif-settings"
+                    onClick={handleClearFilters}
+                  >
+                    Clear / Reset
+                  </button>
+                  <button
+                    type="button"
+                    className="autocare-btn-notif-settings"
+                    onClick={() => setFiltersOpen(false)}
+                  >
+                    Close
+                  </button>
+                  <button
+                    type="submit"
+                    className="autocare-btn-schedule-notif"
+                    disabled={isLoading}
+                  >
+                    Apply
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {activeFilterCount > 0 && activeChip !== 'drafts' && (
+              <div
+                style={{
+                  marginTop: '10px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '10px',
+                  fontSize: '12.5px',
+                  color: '#334155',
+                }}
+              >
+                <span>
+                  Showing <strong>{filteredNotifications.length}</strong> filtered inbox{' '}
+                  {filteredNotifications.length === 1 ? 'notification' : 'notifications'} (Global unread: {globalUnreadCount})
+                </span>
+                <button
+                  type="button"
+                  onClick={handleClearFilters}
+                  style={{
+                    background: 'transparent',
+                    border: 'none',
+                    color: '#0056A2',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    fontSize: '12.5px',
+                    padding: 0,
+                  }}
+                >
+                  Clear filters
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Filter Chips / Tabs Row */}
@@ -414,6 +748,15 @@ export const NotificationsPage: React.FC = () => {
             >
               System {systemCount}
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeChip === 'drafts'}
+              className={`autocare-notif-chip ${activeChip === 'drafts' ? 'is-active' : ''}`}
+              onClick={() => setActiveChip('drafts')}
+            >
+              Drafts {drafts.length}
+            </button>
           </div>
 
           {/* API Error State */}
@@ -439,7 +782,7 @@ export const NotificationsPage: React.FC = () => {
               </div>
               <button
                 type="button"
-                onClick={loadNotifications}
+                onClick={() => loadNotifications()}
                 style={{
                   background: '#dc2626',
                   color: '#ffffff',
@@ -473,6 +816,91 @@ export const NotificationsPage: React.FC = () => {
               <RefreshCw size={20} className="autocare-spin" />
               <span>Loading notifications...</span>
             </div>
+          ) : activeChip === 'drafts' ? (
+            filteredDrafts.length === 0 ? (
+              <div className="autocare-notif-empty">
+                <p style={{ fontWeight: 700, margin: '0 0 6px 0', color: '#0f172a', fontSize: '16px' }}>
+                  No saved drafts
+                </p>
+                <p style={{ margin: '0 0 14px 0', fontSize: '13.5px' }}>
+                  {searchQuery
+                    ? 'No drafts matched your search query.'
+                    : 'Drafts you save while creating a notification will appear here.'}
+                </p>
+                <Link
+                  to="/notifications/create"
+                  className="autocare-btn-schedule-notif"
+                  style={{ textDecoration: 'none', display: 'inline-block' }}
+                >
+                  Create notification
+                </Link>
+              </div>
+            ) : (
+              <section className="autocare-notif-card" aria-label="Saved Drafts">
+                <div className="autocare-notif-card-header">
+                  <h2 className="autocare-notif-card-title">Saved Drafts</h2>
+                  <p className="autocare-notif-card-count">
+                    {filteredDrafts.length} {filteredDrafts.length === 1 ? 'draft' : 'drafts'} (not sent)
+                  </p>
+                </div>
+
+                <div className="autocare-notif-list">
+                  {filteredDrafts.map((draft) => {
+                    const updatedDate = new Date(draft.updatedAt || draft.createdAt).toLocaleDateString('en-GB', {
+                      day: '2-digit',
+                      month: 'short',
+                      year: 'numeric',
+                    });
+                    return (
+                      <div key={draft._id} className="autocare-notif-row">
+                        <div className="autocare-notif-row-left">
+                          <span className="autocare-notif-dot-spacer" aria-hidden="true" />
+                          <div className="autocare-notif-content">
+                            <h3 className="autocare-notif-item-title">
+                              {draft.title || 'Untitled draft'}
+                            </h3>
+                            <p className="autocare-notif-item-sub">
+                              {draft.message || 'No message body yet.'}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="autocare-notif-row-right">
+                          <span className="autocare-notif-badge is-reminder">Draft</span>
+                          <span className="autocare-notif-timestamp">{updatedDate}</span>
+                          <Link
+                            to={`/notifications/create?draftId=${draft._id}`}
+                            className="autocare-btn-notif-settings"
+                            style={{ textDecoration: 'none', padding: '4px 10px', fontSize: '12px' }}
+                          >
+                            Edit
+                          </Link>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteDraft(draft._id, draft.title)}
+                            title="Delete draft"
+                            aria-label="Delete draft"
+                            style={{
+                              background: 'transparent',
+                              border: 'none',
+                              color: '#94a3b8',
+                              cursor: 'pointer',
+                              padding: '4px',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              borderRadius: '4px',
+                            }}
+                          >
+                            <X size={15} />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )
           ) : filteredNotifications.length === 0 ? (
             /* Empty State */
             <div className="autocare-notif-empty">

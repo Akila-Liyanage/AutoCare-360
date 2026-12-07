@@ -1,12 +1,17 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { Check, Clock, X, ArrowLeft } from 'lucide-react';
 import Navbar from '../../components/layout/Navbar';
 import Footer from '../../components/layout/Footer';
 import { getMyVehicles, type Vehicle } from '../../services/vehicleService';
 import {
   createNotification,
-  type CreateNotificationPayload
+  createNotificationDraft,
+  getNotificationDraftById,
+  updateNotificationDraft,
+  deleteNotificationDraft,
+  type CreateNotificationPayload,
+  type NotificationDraftPayload,
 } from '../../services/notificationService';
 import '../../styles/create-notification.css';
 
@@ -41,35 +46,16 @@ const INITIAL_FORM_STATE: CreateNotificationFormState = {
 
 export const CreateNotificationPage: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const urlDraftId = (searchParams.get('draftId') || '').trim();
+
   const [formData, setFormData] = useState<CreateNotificationFormState>(INITIAL_FORM_STATE);
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [selectedVehicleId, setSelectedVehicleId] = useState<string>('');
+  const [activeDraftId, setActiveDraftId] = useState<string | null>(urlDraftId || null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
-
-  useEffect(() => {
-    let isMounted = true;
-
-    const loadVehicles = async () => {
-      try {
-        const myVehicles = await getMyVehicles();
-        if (isMounted) {
-          setVehicles(myVehicles);
-          if (myVehicles.length > 0) {
-            setSelectedVehicleId(myVehicles[0]._id);
-          }
-        }
-      } catch {
-        // Fallback gracefully
-      }
-    };
-
-    loadVehicles();
-
-    return () => {
-      isMounted = false;
-    };
-  }, []);
+  const [isSavingDraft, setIsSavingDraft] = useState<boolean>(false);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -77,6 +63,80 @@ export const CreateNotificationPage: React.FC = () => {
       setToastMessage((prev) => (prev === msg ? null : prev));
     }, 4500);
   };
+
+  useEffect(() => {
+    let isMounted = true;
+
+    const loadInitial = async () => {
+      try {
+        const myVehicles = await getMyVehicles();
+        if (isMounted) {
+          setVehicles(myVehicles);
+          if (!urlDraftId && myVehicles.length > 0) {
+            setSelectedVehicleId(myVehicles[0]._id);
+          }
+        }
+      } catch {
+        // Fallback gracefully
+      }
+
+      if (urlDraftId) {
+        try {
+          const draft = await getNotificationDraftById(urlDraftId);
+          if (!isMounted || !draft) return;
+          setActiveDraftId(draft._id);
+          const validTypes: MessageType[] = ['Service reminder', 'Other message', 'System notice'];
+          const resolvedType: MessageType = validTypes.includes(draft.type as MessageType)
+            ? (draft.type as MessageType)
+            : 'Service reminder';
+          const resolvedPriority: PriorityType =
+            draft.priority === 'high'
+              ? 'High'
+              : draft.priority === 'low'
+                ? 'Low'
+                : 'Medium';
+          const validRecurrences: RecurrenceType[] = ['Once', 'Weekly', 'Monthly', 'Every 5,000 km'];
+          const resolvedRecurrence: RecurrenceType = validRecurrences.includes(
+            draft.draftMetadata?.recurrence as RecurrenceType
+          )
+            ? (draft.draftMetadata?.recurrence as RecurrenceType)
+            : 'Once';
+
+          let formattedDate = '';
+          if (draft.reminderDate) {
+            const parsed = new Date(draft.reminderDate);
+            if (!isNaN(parsed.getTime())) {
+              formattedDate = parsed.toISOString().split('T')[0];
+            }
+          }
+
+          setSelectedVehicleId(draft.vehicleId ? String(draft.vehicleId) : '');
+          setFormData({
+            messageType: resolvedType,
+            recipient: draft.draftMetadata?.recipient || 'Vehicle Owner',
+            channels: draft.draftMetadata?.channels || 'In-app',
+            title: draft.title || '',
+            message: draft.message || '',
+            date: formattedDate,
+            time: draft.draftMetadata?.scheduledTime || '09:00 AM',
+            recurrence: resolvedRecurrence,
+            priority: resolvedPriority,
+          });
+        } catch (err: unknown) {
+          if (isMounted) {
+            const msg = err instanceof Error ? err.message : 'Failed to load saved draft.';
+            setToastMessage(msg);
+          }
+        }
+      }
+    };
+
+    loadInitial();
+
+    return () => {
+      isMounted = false;
+    };
+  }, [urlDraftId]);
 
   const handleInputChange = (
     e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>
@@ -95,13 +155,70 @@ export const CreateNotificationPage: React.FC = () => {
     }));
   };
 
-  const handleSaveDraft = (e: React.FormEvent) => {
+  const mapPriorityToBackend = (priorityLabel: string): 'low' | 'medium' | 'high' => {
+    const p = (priorityLabel || '').toLowerCase();
+    if (p === 'high' || p === 'critical') return 'high';
+    if (p === 'low') return 'low';
+    return 'medium';
+  };
+
+  const handleSaveDraft = async (e: React.FormEvent) => {
     e.preventDefault();
-    showToast(`Draft "${formData.title || 'Notification'}" saved successfully.`);
+    if (isSavingDraft || isSubmitting) return;
+
+    const trimmedTitle = formData.title.trim();
+    const trimmedMessage = formData.message.trim();
+    if (!trimmedTitle && !trimmedMessage && !formData.messageType) {
+      showToast('Please enter at least a title or message before saving a draft.');
+      return;
+    }
+
+    let reminderDateVal: string | null = null;
+    if (formData.date) {
+      const parsed = new Date(formData.date);
+      if (!isNaN(parsed.getTime())) {
+        reminderDateVal = parsed.toISOString();
+      }
+    }
+
+    const draftPayload: NotificationDraftPayload = {
+      vehicleId: selectedVehicleId || null,
+      title: trimmedTitle,
+      message: trimmedMessage,
+      type: formData.messageType,
+      priority: mapPriorityToBackend(formData.priority),
+      reminderDate: reminderDateVal,
+      dueDate: reminderDateVal,
+      recipient: formData.recipient.trim(),
+      channels: formData.channels.trim(),
+      scheduledTime: formData.time.trim(),
+      recurrence: formData.recurrence,
+    };
+
+    try {
+      setIsSavingDraft(true);
+      if (activeDraftId) {
+        const updated = await updateNotificationDraft(activeDraftId, draftPayload);
+        setActiveDraftId(updated._id);
+        showToast(`Draft "${updated.title || 'Untitled draft'}" updated.`);
+      } else {
+        const created = await createNotificationDraft(draftPayload);
+        setActiveDraftId(created._id);
+        showToast(`Draft "${created.title || 'Untitled draft'}" saved.`);
+      }
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error ? err.message : 'Failed to save draft. Please try again.';
+      showToast(msg);
+    } finally {
+      setIsSavingDraft(false);
+    }
   };
 
   const handleScheduleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting || isSavingDraft) return;
+
     if (!formData.title.trim()) {
       showToast('Please provide a message title.');
       return;
@@ -111,14 +228,7 @@ export const CreateNotificationPage: React.FC = () => {
       return;
     }
 
-    // Map priority to low/medium/high
-    let priorityVal: 'low' | 'medium' | 'high' = 'medium';
-    const p = (formData.priority || '').toLowerCase();
-    if (p === 'high' || p === 'critical') {
-      priorityVal = 'high';
-    } else if (p === 'low') {
-      priorityVal = 'low';
-    }
+    const priorityVal = mapPriorityToBackend(formData.priority);
 
     // Parse reminderDate
     let reminderDateVal: string | null = null;
@@ -152,6 +262,16 @@ export const CreateNotificationPage: React.FC = () => {
       };
 
       await createNotification(payload);
+
+      // Remove source draft ONLY AFTER notification creation succeeds
+      if (activeDraftId) {
+        try {
+          await deleteNotificationDraft(activeDraftId);
+          setActiveDraftId(null);
+        } catch {
+          // Do not fail completed send if draft cleanup encounters an error
+        }
+      }
 
       showToast(`Notification "${formData.title}" scheduled successfully.`);
       setTimeout(() => {
@@ -217,15 +337,15 @@ export const CreateNotificationPage: React.FC = () => {
                 type="button"
                 className="autocare-btn-save-draft"
                 onClick={handleSaveDraft}
-                disabled={isSubmitting}
+                disabled={isSubmitting || isSavingDraft}
               >
-                Save draft
+                {isSavingDraft ? 'Saving draft...' : activeDraftId ? 'Update draft' : 'Save draft'}
               </button>
               <button
                 type="button"
                 className="autocare-btn-schedule-submit"
                 onClick={handleScheduleSubmit}
-                disabled={isSubmitting}
+                disabled={isSubmitting || isSavingDraft}
               >
                 {isSubmitting ? 'Scheduling...' : 'Schedule notification'}
               </button>
