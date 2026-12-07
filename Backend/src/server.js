@@ -1,39 +1,19 @@
 require('dotenv').config();
-const dns = require('dns');
-
-// Reliable DNS resolution fallback for Windows/hotspot environments
-try {
-  dns.setServers(['8.8.8.8', '1.1.1.1']);
-} catch (e) {}
-
-const originalLookup = dns.lookup;
-dns.lookup = function (hostname, options, callback) {
-  if (typeof options === 'function') {
-    callback = options;
-    options = {};
-  }
-  originalLookup(hostname, options, (err, address, family) => {
-    if (err && (err.code === 'ENOTFOUND' || err.code === 'EAI_AGAIN')) {
-      dns.resolve4(hostname, (resErr, addresses) => {
-        if (!resErr && addresses && addresses.length > 0) {
-          if (options && options.all) {
-            return callback(null, addresses.map((a) => ({ address: a, family: 4 })));
-          }
-          return callback(null, addresses[0], 4);
-        }
-        return callback(err, address, family);
-      });
-    } else {
-      return callback(err, address, family);
-    }
-  });
-};
+const { validateRequiredEnv } = require('./config/env');
+validateRequiredEnv();
 
 const path = require('path');
 const express = require('express');
 const cors = require('cors');
 const mongoose = require('mongoose');
 const connectDB = require('./config/db');
+const {
+  createCorsOptions,
+  configureOptionalDevDnsFallback,
+  securityHeadersMiddleware,
+  globalErrorHandler,
+} = require('./config/security');
+const { generalApiRateLimiter } = require('./middlewares/rateLimitMiddleware');
 const authRoutes = require('./routes/authRoutes');
 const vehicleRoutes = require('./routes/vehicleRoutes');
 const serviceRoutes = require('./routes/serviceRoutes');
@@ -45,46 +25,41 @@ const shareLinkRoutes = require('./routes/shareLinkRoutes');
 const garageRoutes = require('./routes/garageRoutes');
 const adminRoutes = require('./routes/adminRoutes');
 
+// Production ALWAYS uses host/system DNS. Public DNS fallback is strictly opt-in for local dev troubleshooting only.
+configureOptionalDevDnsFallback();
+
 const app = express();
+app.disable('x-powered-by');
+if (process.env.NODE_ENV === 'production' || process.env.TRUST_PROXY === 'true') {
+  app.set('trust proxy', 1);
+}
 
-// Safe CORS using FRONTEND_URL
-const allowedOrigins = [
-  process.env.FRONTEND_URL || 'http://localhost:5173',
-  'http://localhost:5173',
-  'http://127.0.0.1:5173',
-  'http://localhost:5174',
-  'http://127.0.0.1:5174',
-];
+// 1. Security Headers (before CORS and routes)
+app.use(securityHeadersMiddleware);
 
-app.use(
-  cors({
-    origin: (origin, callback) => {
-      if (!origin) return callback(null, true);
-      if (allowedOrigins.indexOf(origin) !== -1 || allowedOrigins.includes('*')) {
-        return callback(null, true);
-      }
-      return callback(new Error('CORS blocked: Origin not allowed'));
-    },
-    credentials: true,
-    methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
-  })
-);
+// 2. Strict Environment-Aware CORS (no wildcard origin with credentials)
+app.use(cors(createCorsOptions()));
 
-// Body Parsers
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+// 3. Body Parsers with conservative payload limits
+app.use(express.json({ limit: '1mb' }));
+app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
-// Basic Health Check Route
+// 4. General API Rate Limiting
+app.use('/api', generalApiRateLimiter);
+
+// Basic Health Check Route (omit internal DB host/name details in production)
 app.get('/', (req, res) => {
   const isConnected = mongoose.connection.readyState === 1;
+  const isProd = process.env.NODE_ENV === 'production';
   res.json({
     status: 'ok',
     service: 'AutoCare 360 Backend API',
     database: isConnected ? 'connected' : 'disconnected',
-    readyState: mongoose.connection.readyState,
-    host: isConnected ? mongoose.connection.host : null,
-    name: isConnected ? mongoose.connection.name : null,
+    ...(!isProd && {
+      readyState: mongoose.connection.readyState,
+      host: isConnected ? mongoose.connection.host : null,
+      name: isConnected ? mongoose.connection.name : null,
+    }),
   });
 });
 
@@ -110,13 +85,9 @@ app.use('/api/vehicles/:vehicleId/services', serviceRoutes);
 app.use('/api/documents', documentRoutes);
 app.use('/api/vehicles/:vehicleId/documents', documentRoutes);
 
-// Static serving for uploaded files (vehicles, documents, and uploads root)
+// Static serving restricted strictly to public-safe image directories (private documents are served via authorized API routes only)
 app.use('/uploads/vehicles', express.static(path.join(__dirname, '../uploads/vehicles')));
-app.use('/uploads/documents', express.static(path.join(__dirname, '../uploads/documents')));
-app.use('/uploads', express.static(path.join(__dirname, '../uploads')));
-
-// Static serving for uploaded vehicle images
-app.use('/uploads/vehicles', express.static(path.join(__dirname, '../uploads/vehicles')));
+app.use('/uploads/profile', express.static(path.join(__dirname, '../uploads/profile')));
 
 // Mount Vehicle Expense Tracking Routes
 app.use('/api/expenses', expenseRoutes);
@@ -148,33 +119,8 @@ app.use((req, res) => {
   });
 });
 
-// Global Error Handler
-app.use((err, req, res, next) => {
-  console.error('[Unhandled Error]:', err.message);
-
-  // Fail-safe protection against Mongoose buffering timeout leaks
-  if (err.name === 'MongooseError' && err.message.includes('buffering timed out')) {
-    return res.status(503).json({
-      success: false,
-      message: 'Database service is temporarily unavailable. Please try again.',
-    });
-  }
-
-  // Graceful handling of oversized payloads (413 Payload Too Large)
-  if (err.type === 'entity.too.large' || err.status === 413) {
-    return res.status(413).json({
-      success: false,
-      message: 'The submitted request payload is too large. Please reduce the size or choose another file.',
-    });
-  }
-
-  const statusCode = err.statusCode || (res.statusCode >= 400 ? res.statusCode : 500);
-  res.status(statusCode).json({
-    success: false,
-    message: err.message || 'Internal Server Error',
-    ...(process.env.NODE_ENV === 'development' && { stack: err.stack }),
-  });
-});
+// Global Production-Safe Error Handler
+app.use(globalErrorHandler);
 
 // Startup handling with awaited database connection
 const startServer = async () => {
@@ -212,6 +158,8 @@ const startServer = async () => {
   });
 };
 
-startServer();
+if (require.main === module) {
+  startServer();
+}
 
 module.exports = app;

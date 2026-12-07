@@ -7,6 +7,10 @@ import authService, {
   type AuthResponse,
   type UpdateProfilePayload,
 } from '../services/authService';
+import {
+  AUTH_SESSION_EXPIRED_EVENT,
+  clearStoredAuthSession,
+} from '../utils/authSession';
 
 export interface AuthContextType {
   user: UserProfile | null;
@@ -57,8 +61,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         localStorage.setItem('autocare_user', JSON.stringify(data.user));
       } catch {
         // Token expired or invalid
-        localStorage.removeItem('autocare_token');
-        localStorage.removeItem('autocare_user');
+        clearStoredAuthSession();
         setUser(null);
         setToken(null);
       } finally {
@@ -97,11 +100,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const logout = useCallback(() => {
     authService.logout();
-    localStorage.removeItem('autocare_token');
-    localStorage.removeItem('autocare_user');
     setUser(null);
     setToken(null);
   }, []);
+
+  // Listen for centralized HTTP 401 session-expiration events from the API client
+  useEffect(() => {
+    const handleSessionExpired = () => {
+      logout();
+    };
+
+    window.addEventListener(AUTH_SESSION_EXPIRED_EVENT, handleSessionExpired);
+    return () => {
+      window.removeEventListener(AUTH_SESSION_EXPIRED_EVENT, handleSessionExpired);
+    };
+  }, [logout]);
 
   const refreshUser = useCallback(async (): Promise<UserProfile | null> => {
     try {

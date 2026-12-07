@@ -1,4 +1,5 @@
 import api from './api';
+import { clearStoredAuthSession } from '../utils/authSession';
 
 export type UserRole = 'owner' | 'garage' | 'admin';
 
@@ -150,8 +151,7 @@ export const authService = {
   },
 
   logout(): void {
-    localStorage.removeItem('autocare_token');
-    localStorage.removeItem('autocare_user');
+    clearStoredAuthSession();
   },
 };
 
