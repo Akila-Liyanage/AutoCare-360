@@ -1,0 +1,11 @@
+# Environment files (keep .env.example tracked)
+Backend/.env
+Frontend/.env
+**/.env
+**/.env.local
+**/.env.*.local
+!**/.env.example
+
+# Local uploaded files
+Backend/uploads/*
+!Backend/uploads/.gitkeep
