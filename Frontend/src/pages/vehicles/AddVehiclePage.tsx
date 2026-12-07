@@ -5,7 +5,6 @@ import {
   Camera, 
   PlusCircle, 
   Calendar, 
-  Trash2, 
   Edit3, 
   Check, 
   X, 
@@ -375,18 +374,6 @@ export const AddVehiclePage: React.FC = () => {
                             <span style={{ fontSize: '12px', fontWeight: 600 }}>No vehicle image</span>
                           </div>
                         )}
-                        <button
-                          type="button"
-                          className="autocare-card-remove-btn"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            alert('Vehicle deletion is restricted in this phase.');
-                          }}
-                          title="Remove Vehicle"
-                        >
-                          <Trash2 size={12} />
-                          <span>Remove</span>
-                        </button>
                       </div>
 
                       <div className="autocare-card-body">
@@ -519,6 +506,7 @@ export const AddVehiclePage: React.FC = () => {
                             }
                             setImagePreview(null);
                             setSelectedFile(null);
+                            setSelectedImageFile(null);
                             if (fileInputRef.current) {
                               fileInputRef.current.value = '';
                             }
@@ -548,13 +536,15 @@ export const AddVehiclePage: React.FC = () => {
                 </div>
 
                 <div className="autocare-upload-document-link-row">
-                  <button 
-                    type="button" 
-                    className="autocare-upload-document-link"
-                    onClick={() => alert('Document attachment will be enabled in Phase 2E.')}
+                  <p
+                    style={{
+                      margin: 0,
+                      fontSize: '12.5px',
+                      color: '#64748b',
+                    }}
                   >
-                    Add vihical document
-                  </button>
+                    Vehicle documents can be added after the vehicle passport is created.
+                  </p>
                 </div>
               </div>
 

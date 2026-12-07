@@ -19,6 +19,7 @@ import EditProfilePage from './pages/profile/EditProfilePage';
 import ServiceHistoryPage from './pages/services/ServiceHistoryPage';
 import NotificationsPage from './pages/notifications/NotificationsPage';
 import CreateNotificationPage from './pages/notifications/CreateNotificationPage';
+import NotificationSettingsPage from './pages/notifications/NotificationSettingsPage';
 import ExpenseTrackingPage from './pages/expenses/ExpenseTrackingPage';
 import SecureLinkSharingPage from './pages/sharing/SecureLinkSharingPage';
 import QRCodeSharingPage from './pages/sharing/QRCodeSharingPage';
@@ -45,6 +46,7 @@ import AdminDashboardPage from './pages/admin/AdminDashboardPage';
 import AdminUserManagementPage from './pages/admin/AdminUserManagementPage';
 import AdminGarageVerificationPage from './pages/admin/AdminGarageVerificationPage';
 import AdminGarageDetailsPage from './pages/admin/AdminGarageDetailsPage';
+import AdminNotificationsPage from './pages/admin/AdminNotificationsPage';
 import './App.css';
 
 export const App: React.FC = () => {
@@ -89,6 +91,7 @@ export const App: React.FC = () => {
             {/* Notifications */}
             <Route path="/notifications" element={<NotificationsPage />} />
             <Route path="/notifications/create" element={<CreateNotificationPage />} />
+            <Route path="/notifications/settings" element={<NotificationSettingsPage />} />
 
             {/* Expense Tracking */}
             <Route path="/expenses" element={<ExpenseTrackingPage />} />
@@ -136,6 +139,7 @@ export const App: React.FC = () => {
             <Route path="/admin/users" element={<AdminUserManagementPage />} />
             <Route path="/admin/garages" element={<AdminGarageVerificationPage />} />
             <Route path="/admin/garages/:id" element={<AdminGarageDetailsPage />} />
+            <Route path="/admin/notifications" element={<AdminNotificationsPage />} />
             <Route path="/admin" element={<Navigate to="/admin/dashboard" replace />} />
           </Route>
 

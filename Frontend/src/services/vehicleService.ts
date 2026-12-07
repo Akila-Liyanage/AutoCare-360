@@ -233,6 +233,46 @@ export const getVehicleHealthScore = async (id: string): Promise<HealthScoreData
   return response.data?.data;
 };
 
+export interface PublicVehicleSearchVehicle {
+  registrationNumber: string;
+  manufacturer: string;
+  model: string;
+  manufacturingYear: number;
+  vehicleType: string;
+  fuelType?: string;
+  transmission?: string;
+  color?: string;
+  status: string;
+  imageUrl?: string;
+  verificationStatus: string;
+}
+
+export interface PublicVehicleSearchResult {
+  matched: boolean;
+  vehicle: PublicVehicleSearchVehicle;
+}
+
+export const isValidVehicleSearchQuery = (rawValue: string): boolean => {
+  const trimmed = rawValue.trim();
+  if (trimmed.length < 2 || trimmed.length > 64) return false;
+  if (!/^[A-Za-z0-9\s-]+$/.test(trimmed)) return false;
+  const alphanumericCount = trimmed.replace(/[^A-Za-z0-9]/g, '').length;
+  return alphanumericCount >= 2;
+};
+
+/**
+ * Public-safe VIN / registration plate verification search (Home page)
+ * GET /api/vehicles/public-search?query=...
+ */
+export const publicSearchVehicle = async (query: string): Promise<PublicVehicleSearchResult> => {
+  const response = await api.get<{
+    success: boolean;
+    message: string;
+    data: PublicVehicleSearchResult;
+  }>(`/vehicles/public-search?query=${encodeURIComponent(query.trim())}`);
+  return response.data.data;
+};
+
 export default {
   getMyVehicles,
   getVehicleById,
@@ -241,5 +281,7 @@ export default {
   uploadVehicleImage,
   updateVehicleImage,
   getVehicleHealthScore,
+  isValidVehicleSearchQuery,
+  publicSearchVehicle,
 };
 

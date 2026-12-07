@@ -20,6 +20,7 @@ import {
 import { useAuth } from '../../hooks/useAuth';
 import Navbar from '../../components/layout/Navbar';
 import Footer from '../../components/layout/Footer';
+import { isValidVehicleSearchQuery } from '../../services/vehicleService';
 
 // Approved Local Asset Imports
 import carHeroImg from '../../assets/auth/Home page car 1.png';
@@ -30,12 +31,21 @@ export const HomePage: React.FC = () => {
   const { isAuthenticated } = useAuth();
   const navigate = useNavigate();
   const [searchQuery, setSearchQuery] = useState('');
+  const [searchError, setSearchError] = useState<string | null>(null);
 
   const handleVerifySearch = (e: React.FormEvent) => {
     e.preventDefault();
-    if (searchQuery.trim()) {
-      navigate(`/buyer-qr?vin=${encodeURIComponent(searchQuery.trim().toUpperCase())}`);
+    const trimmed = searchQuery.trim();
+    if (!trimmed) {
+      setSearchError('Please enter a VIN or registration number to inspect.');
+      return;
     }
+    if (!isValidVehicleSearchQuery(trimmed)) {
+      setSearchError('Enter a valid VIN or registration plate (2–64 letters, numbers, spaces, or hyphens).');
+      return;
+    }
+    setSearchError(null);
+    navigate(`/buyer-qr?search=${encodeURIComponent(trimmed.toUpperCase())}`);
   };
 
   return (
@@ -84,7 +94,10 @@ export const HomePage: React.FC = () => {
                     <input
                       type="text"
                       value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
+                      onChange={(e) => {
+                        setSearchQuery(e.target.value);
+                        if (searchError) setSearchError(null);
+                      }}
                       placeholder="Enter 17-character VIN or License Plate (e.g. CAA-1234)"
                       className="autocare-hero-search-input"
                       aria-label="VIN or License Plate"
@@ -95,6 +108,11 @@ export const HomePage: React.FC = () => {
                     <ArrowRight size={16} />
                   </button>
                 </form>
+                {searchError && (
+                  <p role="alert" style={{ margin: '8px 0 0', fontSize: '12.5px', color: '#dc2626', fontWeight: 600 }}>
+                    {searchError}
+                  </p>
+                )}
               </div>
 
               {/* Trust Badges */}

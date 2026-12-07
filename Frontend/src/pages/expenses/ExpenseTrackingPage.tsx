@@ -31,6 +31,7 @@ import {
   type BackendExpenseSummary
 } from '../../services/expenseService';
 import { getMyVehicles, type Vehicle } from '../../services/vehicleService';
+import { resolveImageUrl } from '../../utils/imageUrl';
 import '../../styles/expenses.css';
 import '../../styles/documents.css';
 
@@ -839,7 +840,7 @@ export const ExpenseTrackingPage: React.FC = () => {
                         <td>
                           {row.receiptUrl ? (
                             <a
-                              href={row.receiptUrl.startsWith('http') ? row.receiptUrl : `http://localhost:5000${row.receiptUrl}`}
+                              href={resolveImageUrl(row.receiptUrl)}
                               target="_blank"
                               rel="noopener noreferrer"
                               className="autocare-invoice-link"
