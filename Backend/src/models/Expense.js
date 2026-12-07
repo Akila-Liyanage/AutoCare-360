@@ -5,13 +5,19 @@ const expenseSchema = new mongoose.Schema(
     vehicleId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Vehicle',
-      required: [true, 'Vehicle ID is required'],
+      default: null,
       index: true,
     },
     ownerId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
-      required: [true, 'Owner ID is required'],
+      default: null,
+      index: true,
+    },
+    garageId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
       index: true,
     },
     serviceRecordId: {
@@ -83,6 +89,9 @@ expenseSchema.index({ vehicleId: 1, expenseDate: -1 });
 
 // Optimized query for owner-wide expense summaries sorted by date descending
 expenseSchema.index({ ownerId: 1, expenseDate: -1 });
+
+// Optimized query for garage-scoped expenses sorted by date descending
+expenseSchema.index({ garageId: 1, expenseDate: -1 });
 
 // Sparse index for querying expenses linked to service records
 expenseSchema.index({ serviceRecordId: 1 }, { sparse: true });

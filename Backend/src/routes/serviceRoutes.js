@@ -10,6 +10,14 @@ const {
   updateServiceRecord,
 } = require('../controllers/serviceController');
 const { protect } = require('../middlewares/authMiddleware');
+const {
+  SERVICE_MEDIA_MIME_MAP,
+  DOCUMENT_MAX_SIZE_BYTES,
+  validateUploadType,
+  generateSafeFilename,
+  validateFileSignature,
+  safeUnlink,
+} = require('../utils/uploadSecurity');
 
 // Ensure destination directory exists: Backend/uploads/documents/
 const uploadDir = path.join(__dirname, '../../uploads/documents');
@@ -22,22 +30,13 @@ const storage = multer.diskStorage({
     cb(null, uploadDir);
   },
   filename: (req, file, cb) => {
-    const ext = path.extname(file.originalname).toLowerCase();
-    const safeBase = path
-      .basename(file.originalname, ext)
-      .replace(/[^a-zA-Z0-9_-]/g, '_')
-      .substring(0, 30);
-    const uniqueSuffix = `${Date.now()}-${Math.round(Math.random() * 1e9)}`;
-    cb(null, `srv-${safeBase || 'media'}-${uniqueSuffix}${ext}`);
+    cb(null, generateSafeFilename('srv', file, SERVICE_MEDIA_MIME_MAP));
   },
 });
 
-const allowedMimeTypes = ['application/pdf', 'image/jpeg', 'image/png', 'image/jpg', 'image/webp'];
-const allowedExtensions = ['.pdf', '.jpg', '.jpeg', '.png', '.webp'];
-
 const fileFilter = (req, file, cb) => {
-  const ext = path.extname(file.originalname).toLowerCase();
-  if (allowedMimeTypes.includes(file.mimetype) || allowedExtensions.includes(ext)) {
+  const { valid } = validateUploadType(file, SERVICE_MEDIA_MIME_MAP);
+  if (valid) {
     cb(null, true);
   } else {
     cb(new Error('Invalid file type. Only PDF, JPG, PNG, and WebP files are allowed.'), false);
@@ -46,7 +45,7 @@ const fileFilter = (req, file, cb) => {
 
 const serviceUpload = multer({
   storage,
-  limits: { fileSize: 15 * 1024 * 1024 }, // 15 MB
+  limits: { fileSize: DOCUMENT_MAX_SIZE_BYTES }, // 10 MB limit
   fileFilter,
 });
 
@@ -57,6 +56,12 @@ router.use(protect);
 router.post('/upload', (req, res) => {
   serviceUpload.any()(req, res, (err) => {
     if (err) {
+      if (err.code === 'LIMIT_FILE_SIZE') {
+        return res.status(413).json({
+          success: false,
+          message: 'Uploaded file exceeds the 10 MB limit.',
+        });
+      }
       return res.status(400).json({
         success: false,
         message: err.message || 'File upload failed.',
@@ -64,21 +69,34 @@ router.post('/upload', (req, res) => {
     }
 
     const files = req.files || [];
+
+    // Validate magic-byte signatures for every uploaded file before accepting batch
+    for (const f of files) {
+      const ext = path.extname(f.filename).toLowerCase();
+      if (!validateFileSignature(f.path, ext)) {
+        files.forEach((uploaded) => safeUnlink(uploaded.path));
+        return res.status(400).json({
+          success: false,
+          message: 'Uploaded file content does not match the declared file type.',
+        });
+      }
+    }
+
     let invoiceUrl = '';
     const photoUrls = [];
 
     files.forEach((f) => {
-      const publicUrl = `/uploads/documents/${f.filename}`;
+      const protectedUrl = `/api/documents/files/${f.filename}`;
       if (f.fieldname === 'invoice' || (!invoiceUrl && f.mimetype === 'application/pdf')) {
-        invoiceUrl = publicUrl;
+        invoiceUrl = protectedUrl;
       } else {
-        photoUrls.push(publicUrl);
+        photoUrls.push(protectedUrl);
       }
     });
 
     // If only one file uploaded and it wasn't caught as invoice, assign it as primary
     if (files.length === 1 && !invoiceUrl) {
-      invoiceUrl = `/uploads/documents/${files[0].filename}`;
+      invoiceUrl = `/api/documents/files/${files[0].filename}`;
     }
 
     return res.status(200).json({
@@ -91,7 +109,7 @@ router.post('/upload', (req, res) => {
           fieldname: f.fieldname,
           mimetype: f.mimetype,
           size: f.size,
-          fileUrl: `/uploads/documents/${f.filename}`,
+          fileUrl: `/api/documents/files/${f.filename}`,
         })),
         invoiceUrl,
         photoUrls,
@@ -113,4 +131,3 @@ router
   .patch(updateServiceRecord);
 
 module.exports = router;
-

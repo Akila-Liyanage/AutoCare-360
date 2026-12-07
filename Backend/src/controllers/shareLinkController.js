@@ -6,6 +6,83 @@ const ServiceRecord = require('../models/ServiceRecord');
 const VehicleDocument = require('../models/VehicleDocument');
 const AuditLog = require('../models/AuditLog');
 
+// Canonical allowedSections contract shared across Secure Link and QR sharing
+const ALLOWED_SHARE_SECTIONS = ['services', 'documents'];
+
+// Safe backward-compatibility aliases for legacy stored ShareLink documents ONLY
+// Note: legacy 'ownerContact' is intentionally NOT mapped so public Owner PII is never restored
+const LEGACY_SHARE_SECTION_ALIASES = {
+  service_history: 'services',
+  serviceDates: 'services',
+  garageDetails: 'services',
+  invoices: 'documents',
+};
+
+// Strict validation + deduplication for createShareLink when permissionLevel === 'selected'
+const validateSelectedSectionsForCreate = (rawSections) => {
+  if (!Array.isArray(rawSections) || rawSections.length === 0) {
+    return {
+      valid: false,
+      sections: [],
+      message: 'Please select at least one valid section when permissionLevel is "selected".',
+    };
+  }
+
+  const normalized = [];
+  for (const item of rawSections) {
+    if (typeof item !== 'string') {
+      return {
+        valid: false,
+        sections: [],
+        message: `Invalid allowedSections value. Supported sections are: ${ALLOWED_SHARE_SECTIONS.join(', ')}.`,
+      };
+    }
+
+    const trimmed = item.trim();
+    if (!ALLOWED_SHARE_SECTIONS.includes(trimmed)) {
+      return {
+        valid: false,
+        sections: [],
+        message: `Invalid allowedSections value. Supported sections are: ${ALLOWED_SHARE_SECTIONS.join(', ')}.`,
+      };
+    }
+
+    if (!normalized.includes(trimmed)) {
+      normalized.push(trimmed);
+    }
+  }
+
+  if (normalized.length === 0) {
+    return {
+      valid: false,
+      sections: [],
+      message: 'Please select at least one valid section when permissionLevel is "selected".',
+    };
+  }
+
+  return { valid: true, sections: normalized };
+};
+
+// Safe normalization for reading existing ShareLink records (handles legacy aliases without restoring PII)
+const normalizeStoredAllowedSections = (rawSections) => {
+  if (!Array.isArray(rawSections)) return [];
+
+  const normalized = [];
+  for (const item of rawSections) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (ALLOWED_SHARE_SECTIONS.includes(trimmed)) {
+      if (!normalized.includes(trimmed)) normalized.push(trimmed);
+    } else if (Object.prototype.hasOwnProperty.call(LEGACY_SHARE_SECTION_ALIASES, trimmed)) {
+      const mapped = LEGACY_SHARE_SECTION_ALIASES[trimmed];
+      if (!normalized.includes(mapped)) normalized.push(mapped);
+    }
+    // Intentionally ignore 'ownerContact' and any unknown/unsupported values
+  }
+
+  return normalized;
+};
+
 // Helper to generate a 32-byte cryptographically secure random token (64 hex characters)
 const generateSecureToken = () => {
   return crypto.randomBytes(32).toString('hex');
@@ -127,15 +204,17 @@ const createShareLink = async (req, res, next) => {
       });
     }
 
-    // Validation: if permissionLevel = selected, allowedSections must not be empty
-    if (
-      permissionLevel === 'selected' &&
-      (!Array.isArray(allowedSections) || allowedSections.length === 0)
-    ) {
-      return res.status(400).json({
-        success: false,
-        message: 'allowedSections array must not be empty when permissionLevel is "selected".',
-      });
+    // Validation: for permissionLevel === 'selected', enforce canonical allowlist & non-empty array
+    let canonicalAllowedSections = [];
+    if (permissionLevel === 'selected') {
+      const sectionCheck = validateSelectedSectionsForCreate(allowedSections);
+      if (!sectionCheck.valid) {
+        return res.status(400).json({
+          success: false,
+          message: sectionCheck.message,
+        });
+      }
+      canonicalAllowedSections = sectionCheck.sections;
     }
 
     // Validation: maxViews >= 1 if provided
@@ -176,7 +255,7 @@ const createShareLink = async (req, res, next) => {
       recipientEmail: normalizedRecipientEmail,
       purpose: purpose ? purpose.trim() : '',
       permissionLevel,
-      allowedSections: Array.isArray(allowedSections) ? allowedSections : [],
+      allowedSections: permissionLevel === 'selected' ? canonicalAllowedSections : [],
       expiresAt: expirationDate,
       maxViews: parsedMaxViews,
       viewCount: 0,
@@ -461,29 +540,112 @@ const deleteShareLink = async (req, res, next) => {
   }
 };
 
+// Validate public share token format (rejects empty, non-string, regex/injection, and 24-char Mongo ObjectIds)
+const isValidPublicShareToken = (token) => {
+  if (typeof token !== 'string') return false;
+  const trimmed = token.trim();
+  if (trimmed.length < 32 || trimmed.length > 128) return false;
+  return /^[A-Za-z0-9_-]+$/.test(trimmed);
+};
+
+// Server-side serializer for public vehicle payload enforcing permission scope and PII minimization
+const serializePublicVehicle = (vehicle, permission, ownerDoc) => {
+  const base = {
+    _id: vehicle._id,
+    registrationNumber: vehicle.registrationNumber,
+    vin: vehicle.vin,
+    manufacturer: vehicle.manufacturer,
+    model: vehicle.model,
+    manufacturingYear: vehicle.manufacturingYear,
+    vehicleType: vehicle.vehicleType,
+    currentMileage: vehicle.currentMileage,
+    fuelType: vehicle.fuelType,
+    transmission: vehicle.transmission,
+    color: vehicle.color,
+    registrationJurisdiction: vehicle.registrationJurisdiction,
+    status: vehicle.status,
+    imageUrl: vehicle.imageUrl,
+  };
+
+  // Only FULL scope exposes engineNumber and limited owner display name (never email/phone/ownerId)
+  if (permission === 'full') {
+    base.engineNumber = vehicle.engineNumber || '';
+    base.ownerName =
+      ownerDoc && typeof ownerDoc === 'object'
+        ? ownerDoc.displayName || ownerDoc.fullName || 'Verified Owner'
+        : 'Verified Owner';
+  }
+
+  return base;
+};
+
+// Server-side serializer for public service records (strips costs/notes/ownership outside full scope)
+const serializePublicServiceRecord = (record, includeFullDetails) => {
+  const base = {
+    _id: record._id,
+    serviceDate: record.serviceDate,
+    mileage: record.mileage,
+    serviceType: record.serviceType,
+    workPerformed: record.workPerformed,
+    garageName: record.garageName,
+    technicianName: record.technicianName,
+    recordSource: record.recordSource,
+    verificationStatus: record.verificationStatus,
+  };
+
+  if (includeFullDetails) {
+    base.cost = record.cost;
+    if (record.partsReplaced !== undefined) {
+      base.partsReplaced = record.partsReplaced;
+    }
+  }
+
+  return base;
+};
+
+// Server-side serializer for public documents (strips ownerId, uploadedBy, notes, fileData)
+const serializePublicDocument = (doc) => ({
+  _id: doc._id,
+  title: doc.title,
+  documentType: doc.documentType,
+  fileUrl: doc.fileUrl,
+  fileName: doc.fileName,
+  issueDate: doc.issueDate,
+  expiryDate: doc.expiryDate,
+  verificationStatus: doc.verificationStatus,
+});
+
 // @desc    View shared vehicle records using public secure token (BR-05, BR-06, BR-07, BR-08)
 // @route   GET /api/share-links/public/:token
-// @access  Public (Token verification)
+// @access  Public (Dedicated share token verification only; Mongo _id never accepted)
 const getPublicSharedRecord = async (req, res, next) => {
   try {
-    const { token } = req.params;
-    if (!token) {
+    const rawToken = req.params?.token;
+    if (typeof rawToken !== 'string' || !rawToken.trim()) {
       return res.status(400).json({
         success: false,
         message: 'Share token is required.',
       });
     }
 
-    const tokenHash = hashToken(token);
-    let shareLink = await ShareLink.findOne({ tokenHash })
-      .populate('vehicleId')
-      .populate('ownerId', 'fullName email phone displayName');
-
-    if (!shareLink && mongoose.Types.ObjectId.isValid(token)) {
-      shareLink = await ShareLink.findById(token)
-        .populate('vehicleId')
-        .populate('ownerId', 'fullName email phone displayName');
+    const token = rawToken.trim();
+    if (!isValidPublicShareToken(token)) {
+      return res.status(404).json({
+        success: false,
+        message: 'Invalid share link or token not found.',
+      });
     }
+
+    const tokenHash = hashToken(token);
+    const tokenHashPrefix = tokenHash.substring(0, 12);
+
+    // Exact SHA-256 tokenHash lookup ONLY — Mongo _id fallback strictly prohibited
+    const shareLink = await ShareLink.findOne({ tokenHash })
+      .populate(
+        'vehicleId',
+        '_id registrationNumber vin engineNumber manufacturer model manufacturingYear vehicleType currentMileage fuelType transmission color registrationJurisdiction status imageUrl'
+      )
+      .populate('ownerId', 'fullName displayName');
 
     if (!shareLink) {
       return res.status(404).json({
@@ -494,37 +656,7 @@ const getPublicSharedRecord = async (req, res, next) => {
 
     const now = new Date();
 
-    // Check expiration
-    if (shareLink.status === 'expired' || shareLink.expiresAt <= now) {
-      if (shareLink.status !== 'expired') {
-        shareLink.status = 'expired';
-        await shareLink.save();
-      }
-
-      await AuditLog.create({
-        action: 'PUBLIC_SHARE_LINK_EXPIRED_ACCESS_ATTEMPT',
-        vehicleId: shareLink.vehicleId?._id || null,
-        shareLinkId: shareLink._id,
-        actorRole: 'guest',
-        actorName: shareLink.recipientName || 'External Viewer',
-        recipientInfo: shareLink.recipientEmail || shareLink.recipientName || '',
-        ipAddress: req.ip || '',
-        userAgent: req.headers['user-agent'] || '',
-        status: 'denied',
-        details: { tokenPrefix: token.substring(0, 8), expiredAt: shareLink.expiresAt },
-      });
-
-      return res.status(410).json({
-        success: false,
-        message: 'This secure share link has expired and is no longer accessible.',
-        data: {
-          expiredAt: shareLink.expiresAt,
-          status: 'expired',
-        },
-      });
-    }
-
-    // Check revocation
+    // Check revocation first (never return vehicle data)
     if (shareLink.status === 'revoked') {
       await AuditLog.create({
         action: 'PUBLIC_SHARE_LINK_REVOKED_ACCESS_ATTEMPT',
@@ -532,10 +664,11 @@ const getPublicSharedRecord = async (req, res, next) => {
         shareLinkId: shareLink._id,
         actorRole: 'guest',
         actorName: shareLink.recipientName || 'External Viewer',
-        recipientInfo: shareLink.recipientEmail || shareLink.recipientName || '',
+        recipientInfo: shareLink.recipientName || '',
         ipAddress: req.ip || '',
         userAgent: req.headers['user-agent'] || '',
         status: 'denied',
+        details: { tokenHashPrefix },
       });
 
       return res.status(403).json({
@@ -548,6 +681,47 @@ const getPublicSharedRecord = async (req, res, next) => {
       });
     }
 
+    // Check expiration (never return vehicle data)
+    if (shareLink.status === 'expired' || shareLink.expiresAt <= now) {
+      if (shareLink.status !== 'expired') {
+        shareLink.status = 'expired';
+        await shareLink.save();
+      }
+
+      await AuditLog.create({
+        action: 'PUBLIC_SHARE_LINK_EXPIRED_ACCESS_ATTEMPT',
+        vehicleId: shareLink.vehicleId?._id || null,
+        shareLinkId: shareLink._id,
+        actorRole: 'guest',
+        actorName: shareLink.recipientName || 'External Viewer',
+        recipientInfo: shareLink.recipientName || '',
+        ipAddress: req.ip || '',
+        userAgent: req.headers['user-agent'] || '',
+        status: 'denied',
+        details: { tokenHashPrefix, expiredAt: shareLink.expiresAt },
+      });
+
+      return res.status(410).json({
+        success: false,
+        message: 'This secure share link has expired and is no longer accessible.',
+        data: {
+          expiredAt: shareLink.expiresAt,
+          status: 'expired',
+        },
+      });
+    }
+
+    // Guard against any non-active state
+    if (shareLink.status !== 'active') {
+      return res.status(403).json({
+        success: false,
+        message: 'This share link is no longer active.',
+        data: {
+          status: shareLink.status,
+        },
+      });
+    }
+
     // Check view count limits if configured
     if (shareLink.maxViews && shareLink.viewCount >= shareLink.maxViews) {
       return res.status(403).json({
@@ -555,11 +729,6 @@ const getPublicSharedRecord = async (req, res, next) => {
         message: 'The maximum allowed view count for this share link has been reached.',
       });
     }
-
-    // Record view & access timestamp
-    shareLink.viewCount += 1;
-    shareLink.lastAccessedAt = now;
-    await shareLink.save();
 
     const vehicle = shareLink.vehicleId;
     if (!vehicle) {
@@ -569,46 +738,45 @@ const getPublicSharedRecord = async (req, res, next) => {
       });
     }
 
-    // Filter vehicle data according to permission level (BR-06)
-    const permission = shareLink.permissionLevel || 'limited';
+    // Record view & access timestamp
+    shareLink.viewCount += 1;
+    shareLink.lastAccessedAt = now;
+    await shareLink.save();
+
+    // Enforce server-side permission scope (BR-06)
+    const permission = ['full', 'limited', 'selected'].includes(shareLink.permissionLevel)
+      ? shareLink.permissionLevel
+      : 'limited';
+    const allowedSections =
+      permission === 'selected' ? normalizeStoredAllowedSections(shareLink.allowedSections) : [];
 
     let serviceRecords = [];
     let documents = [];
 
     if (permission === 'full') {
-      serviceRecords = await ServiceRecord.find({ vehicleId: vehicle._id }).sort({ serviceDate: -1 });
-      documents = await VehicleDocument.find({ vehicleId: vehicle._id, status: 'active' }).select('-fileData');
+      const rawRecords = await ServiceRecord.find({ vehicleId: vehicle._id }).sort({ serviceDate: -1 });
+      serviceRecords = rawRecords.map((r) => serializePublicServiceRecord(r, true));
+
+      const rawDocs = await VehicleDocument.find({ vehicleId: vehicle._id }).select(
+        '_id title documentType fileUrl fileName issueDate expiryDate verificationStatus'
+      );
+      documents = rawDocs.map(serializePublicDocument);
     } else if (permission === 'limited') {
       const rawRecords = await ServiceRecord.find({ vehicleId: vehicle._id }).sort({ serviceDate: -1 });
-      // Limited scope: strip costs, invoices, internal notes
-      serviceRecords = rawRecords.map((r) => ({
-        _id: r._id,
-        serviceDate: r.serviceDate,
-        mileage: r.mileage,
-        serviceType: r.serviceType,
-        workPerformed: r.workPerformed,
-        garageName: r.garageName,
-        technicianName: r.technicianName,
-        recordSource: r.recordSource,
-        verificationStatus: r.verificationStatus,
-      }));
-      documents = []; // Hide sensitive vehicle documents in limited mode
+      // Limited scope: strip costs, invoices, internal notes, ownership metadata
+      serviceRecords = rawRecords.map((r) => serializePublicServiceRecord(r, false));
+      documents = []; // Documents strictly excluded in limited mode
     } else if (permission === 'selected') {
-      const allowed = shareLink.allowedSections || [];
-      if (allowed.includes('services') || allowed.includes('service_history')) {
+      if (allowedSections.includes('services')) {
         const rawRecords = await ServiceRecord.find({ vehicleId: vehicle._id }).sort({ serviceDate: -1 });
-        serviceRecords = rawRecords.map((r) => ({
-          _id: r._id,
-          serviceDate: r.serviceDate,
-          mileage: r.mileage,
-          serviceType: r.serviceType,
-          workPerformed: r.workPerformed,
-          garageName: r.garageName,
-          verificationStatus: r.verificationStatus,
-        }));
+        serviceRecords = rawRecords.map((r) => serializePublicServiceRecord(r, false));
       }
-      if (allowed.includes('documents')) {
-        documents = await VehicleDocument.find({ vehicleId: vehicle._id, documentType: { $ne: 'other' } });
+      if (allowedSections.includes('documents')) {
+        const rawDocs = await VehicleDocument.find({
+          vehicleId: vehicle._id,
+          documentType: { $ne: 'other' },
+        }).select('_id title documentType fileUrl fileName issueDate expiryDate verificationStatus');
+        documents = rawDocs.map(serializePublicDocument);
       }
     }
 
@@ -643,23 +811,26 @@ const getPublicSharedRecord = async (req, res, next) => {
       lastServiceMileage: lastMileage || vehicle.currentMileage,
     };
 
-    // Audit Log (BR-08)
+    // Audit Log (BR-08) — never log raw token or unnecessary private guest email
     await AuditLog.create({
       action: 'PUBLIC_RECORD_VIEW',
       vehicleId: vehicle._id,
       shareLinkId: shareLink._id,
       actorRole: 'guest',
       actorName: shareLink.recipientName || 'External Viewer',
-      recipientInfo: shareLink.recipientEmail || shareLink.recipientName || '',
+      recipientInfo: shareLink.recipientName || '',
       ipAddress: req.ip || '',
       userAgent: req.headers['user-agent'] || '',
       status: 'success',
       details: {
+        tokenHashPrefix,
         permissionLevel: permission,
         viewCount: shareLink.viewCount,
         purpose: shareLink.purpose,
       },
     });
+
+    const serializedVehicle = serializePublicVehicle(vehicle, permission, shareLink.ownerId);
 
     return res.status(200).json({
       success: true,
@@ -668,31 +839,13 @@ const getPublicSharedRecord = async (req, res, next) => {
         shareSession: {
           id: shareLink._id,
           permissionLevel: permission,
-          allowedSections: shareLink.allowedSections,
+          allowedSections: permission === 'selected' ? allowedSections : [],
           recipientName: shareLink.recipientName,
-          recipientEmail: shareLink.recipientEmail,
           purpose: shareLink.purpose,
           expiresAt: shareLink.expiresAt,
           viewCount: shareLink.viewCount,
         },
-        vehicle: {
-          _id: vehicle._id,
-          registrationNumber: vehicle.registrationNumber,
-          vin: vehicle.vin,
-          engineNumber: vehicle.engineNumber,
-          manufacturer: vehicle.manufacturer,
-          model: vehicle.model,
-          manufacturingYear: vehicle.manufacturingYear,
-          vehicleType: vehicle.vehicleType,
-          currentMileage: vehicle.currentMileage,
-          fuelType: vehicle.fuelType,
-          transmission: vehicle.transmission,
-          color: vehicle.color,
-          registrationJurisdiction: vehicle.registrationJurisdiction,
-          status: vehicle.status,
-          imageUrl: vehicle.imageUrl,
-          ownerName: shareLink.ownerId?.displayName || shareLink.ownerId?.fullName || 'Verified Owner',
-        },
+        vehicle: serializedVehicle,
         serviceRecords,
         documents,
         // Watermark protection data (BR-07)
@@ -719,6 +872,9 @@ const getPublicSharedRecord = async (req, res, next) => {
 };
 
 module.exports = {
+  ALLOWED_SHARE_SECTIONS,
+  validateSelectedSectionsForCreate,
+  normalizeStoredAllowedSections,
   createShareLink,
   getOwnerShareLinks,
   getShareLinkById,

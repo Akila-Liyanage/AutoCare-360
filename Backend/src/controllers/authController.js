@@ -5,11 +5,12 @@ const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const PasswordReset = require('../models/PasswordReset');
 const { sendResetCodeEmail } = require('../services/emailService');
+const { getJwtSecret } = require('../config/env');
 
 const generateToken = (userId, role) => {
   return jwt.sign(
     { id: userId, role },
-    process.env.JWT_SECRET || 'autocare360_super_secret_jwt_key_2026_change_in_production',
+    getJwtSecret(),
     { expiresIn: process.env.JWT_EXPIRES_IN || '7d' }
   );
 };

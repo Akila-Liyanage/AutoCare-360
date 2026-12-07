@@ -11,15 +11,19 @@ const {
   createGarageExpense,
   getGarageExpenses,
   getGarageAuditLogs,
+  getGarageDocuments,
+  getGarageShareLinks,
+  revokeGarageShareLink,
   getGarageProfile,
   updateGarageProfile,
 } = require('../controllers/garageController');
 const { updateQuotationStatus } = require('../controllers/vehicleController');
-const { protect, authorize } = require('../middlewares/authMiddleware');
+const { protect, authorize, requireActiveGarage } = require('../middlewares/authMiddleware');
 
-// All garage endpoints require an authenticated verified garage or admin session
+// All garage endpoints require an authenticated active garage or admin session
 router.use(protect);
 router.use(authorize('garage', 'admin'));
+router.use(requireActiveGarage);
 
 router.get('/dashboard-stats', getGarageDashboardStats);
 router.get('/my-records', getGarageRecords);
@@ -34,6 +38,13 @@ router.route('/invoices').post(createInvoice).get(getInvoices);
 
 // Expenses per BR-03 (Figma Add Expense)
 router.route('/expenses').post(createGarageExpense).get(getGarageExpenses);
+
+// Garage-scoped verified documents (BR-03, Step 9B)
+router.get('/documents', getGarageDocuments);
+
+// Garage-scoped share links (BR-03, Step 9C)
+router.get('/share-links', getGarageShareLinks);
+router.patch('/share-links/:id/revoke', revokeGarageShareLink);
 
 // Audit Trail logs for garage
 router.get('/audit-logs', getGarageAuditLogs);

@@ -16,18 +16,57 @@ const notificationSchema = new mongoose.Schema(
     },
     title: {
       type: String,
-      required: [true, 'Notification title is required'],
+      required: [
+        function () {
+          return this.deliveryStatus !== 'draft';
+        },
+        'Notification title is required',
+      ],
+      default: '',
       trim: true,
     },
     message: {
       type: String,
-      required: [true, 'Notification message is required'],
+      required: [
+        function () {
+          return this.deliveryStatus !== 'draft';
+        },
+        'Notification message is required',
+      ],
+      default: '',
       trim: true,
     },
     type: {
       type: String,
-      required: [true, 'Notification type is required'],
+      required: [
+        function () {
+          return this.deliveryStatus !== 'draft';
+        },
+        'Notification type is required',
+      ],
+      default: 'Service reminder',
       trim: true,
+    },
+    deliveryStatus: {
+      type: String,
+      enum: {
+        values: ['draft', 'sent'],
+        message: '{VALUE} is not a valid delivery status',
+      },
+      default: 'sent',
+      index: true,
+    },
+    createdBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+      index: true,
+    },
+    draftMetadata: {
+      recipient: { type: String, trim: true, default: '' },
+      channels: { type: String, trim: true, default: '' },
+      scheduledTime: { type: String, trim: true, default: '' },
+      recurrence: { type: String, trim: true, default: '' },
     },
     priority: {
       type: String,
@@ -91,6 +130,9 @@ notificationSchema.index({ userId: 1, createdAt: -1 });
 
 // Fast filtering by user and read/unread status
 notificationSchema.index({ userId: 1, status: 1 });
+
+// Fast lookup for creator-owned notification drafts
+notificationSchema.index({ createdBy: 1, deliveryStatus: 1, updatedAt: -1 });
 
 // Vehicle-specific reminders lookup
 notificationSchema.index({ vehicleId: 1, reminderDate: 1 });

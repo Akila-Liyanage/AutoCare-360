@@ -8,10 +8,11 @@ const {
   deleteExpense,
   getExpenseSummary,
 } = require('../controllers/expenseController');
-const { protect } = require('../middlewares/authMiddleware');
+const { protect, authorize } = require('../middlewares/authMiddleware');
 
-// All expense endpoints require an authenticated session
+// All expense endpoints require an authenticated session and recognized role
 router.use(protect);
+router.use(authorize('owner', 'garage', 'admin'));
 
 // Summary analytics endpoint (registered before /:id to prevent route shadowing)
 router.get('/summary', getExpenseSummary);
@@ -20,14 +21,14 @@ router.get('/summary/:vehicleId', getExpenseSummary);
 // Base endpoints for vehicle expense collection
 router
   .route('/')
-  .post(createExpense)
+  .post(authorize('owner', 'admin'), createExpense)
   .get(getVehicleExpenses);
 
 // Single expense item operations
 router
   .route('/:id')
   .get(getExpenseById)
-  .patch(updateExpense)
-  .delete(deleteExpense);
+  .patch(authorize('owner', 'garage', 'admin'), updateExpense)
+  .delete(authorize('owner', 'garage', 'admin'), deleteExpense);
 
 module.exports = router;

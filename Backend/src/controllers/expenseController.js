@@ -3,6 +3,83 @@ const Expense = require('../models/Expense');
 const Vehicle = require('../models/Vehicle');
 const ServiceRecord = require('../models/ServiceRecord');
 
+// Shared authorization guard for expense update/delete mutations
+const authorizeExpenseMutation = (user, expense, vehicle, action = 'modify') => {
+  if (!user || !user.role) {
+    return {
+      allowed: false,
+      status: 403,
+      message: 'Access denied. Authentication required.',
+    };
+  }
+
+  if (user.role === 'admin') {
+    return { allowed: true };
+  }
+
+  if (user.role === 'owner') {
+    if (expense.garageId) {
+      return {
+        allowed: false,
+        status: 403,
+        message: `Access denied. Vehicle owners cannot ${action} garage-owned expenses.`,
+      };
+    }
+
+    if (!expense.vehicleId) {
+      return {
+        allowed: false,
+        status: 403,
+        message: `Access denied. You do not have permission to ${action} this expense.`,
+      };
+    }
+
+    if (!vehicle) {
+      return {
+        allowed: false,
+        status: 404,
+        message: 'Associated vehicle record not found.',
+      };
+    }
+
+    if (!vehicle.ownerId || String(vehicle.ownerId) !== String(user._id)) {
+      return {
+        allowed: false,
+        status: 403,
+        message: `Access denied. You do not have permission to ${action} expenses for this vehicle.`,
+      };
+    }
+
+    return { allowed: true };
+  }
+
+  if (user.role === 'garage') {
+    if (user.status !== 'active') {
+      return {
+        allowed: false,
+        status: 403,
+        message: 'Garage account is not active.',
+      };
+    }
+
+    if (!expense.garageId || String(expense.garageId) !== String(user._id)) {
+      return {
+        allowed: false,
+        status: 403,
+        message: `Access denied. Garages can only ${action} their own expenses.`,
+      };
+    }
+
+    return { allowed: true };
+  }
+
+  return {
+    allowed: false,
+    status: 403,
+    message: `Access denied. You do not have permission to ${action} this expense.`,
+  };
+};
+
 // @desc    Create / Log a new expense
 // @route   POST /api/expenses or POST /api/vehicles/:vehicleId/expenses
 // @access  Private (Owner Only)
@@ -34,11 +111,18 @@ const createExpense = async (req, res, next) => {
 
     const isOwner = req.user.role === 'owner';
 
-    // Owner authorization: owners can only log expenses for vehicles they own
-    if (isOwner && vehicle.ownerId.toString() !== req.user._id.toString()) {
+    // Role and ownership authorization: only vehicle owners (for their own vehicle) or admins may log vehicle expenses here
+    if (isOwner) {
+      if (!vehicle.ownerId || String(vehicle.ownerId) !== String(req.user._id)) {
+        return res.status(403).json({
+          success: false,
+          message: 'Access denied. You can only log expenses for vehicles you own.',
+        });
+      }
+    } else if (req.user.role !== 'admin') {
       return res.status(403).json({
         success: false,
-        message: 'Access denied. You can only log expenses for vehicles you own.',
+        message: 'Access denied. Only vehicle owners or administrators can log vehicle expenses on this endpoint.',
       });
     }
 
@@ -271,6 +355,13 @@ const updateExpense = async (req, res, next) => {
       });
     }
 
+    if (req.params.vehicleId && !mongoose.Types.ObjectId.isValid(req.params.vehicleId)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid vehicle ID format.',
+      });
+    }
+
     const expense = await Expense.findById(id);
     if (!expense) {
       return res.status(404).json({
@@ -279,43 +370,54 @@ const updateExpense = async (req, res, next) => {
       });
     }
 
-    const vehicle = await Vehicle.findById(expense.vehicleId);
-    if (!vehicle) {
+    if (req.params.vehicleId && String(expense.vehicleId || '') !== String(req.params.vehicleId)) {
       return res.status(404).json({
         success: false,
-        message: 'Associated vehicle record not found.',
+        message: 'Expense record not found.',
       });
     }
 
-    const isOwner = req.user.role === 'owner';
+    const vehicle =
+      expense.vehicleId && mongoose.Types.ObjectId.isValid(expense.vehicleId)
+        ? await Vehicle.findById(expense.vehicleId)
+        : null;
 
-    // Owner authorization: must own the vehicle
-    if (isOwner && vehicle.ownerId.toString() !== req.user._id.toString()) {
-      return res.status(403).json({
+    const authResult = authorizeExpenseMutation(req.user, expense, vehicle, 'modify');
+    if (!authResult.allowed) {
+      return res.status(authResult.status).json({
         success: false,
-        message: 'Access denied. You do not have permission to modify expenses for this vehicle.',
-      });
-    }
-
-    if (isOwner && expense.ownerId.toString() !== req.user._id.toString()) {
-      return res.status(403).json({
-        success: false,
-        message: 'Access denied. You can only modify your own expenses.',
+        message: authResult.message,
       });
     }
 
     // Prevent changing immutable security fields
-    if (req.body.vehicleId && req.body.vehicleId.toString() !== expense.vehicleId.toString()) {
+    if (
+      req.body.vehicleId !== undefined &&
+      String(req.body.vehicleId || '') !== String(expense.vehicleId || '')
+    ) {
       return res.status(400).json({
         success: false,
         message: 'Vehicle association cannot be modified once an expense is created.',
       });
     }
 
-    if (req.body.ownerId && req.body.ownerId.toString() !== expense.ownerId.toString()) {
+    if (
+      req.body.ownerId !== undefined &&
+      String(req.body.ownerId || '') !== String(expense.ownerId || '')
+    ) {
       return res.status(400).json({
         success: false,
         message: 'Expense ownership cannot be modified directly.',
+      });
+    }
+
+    if (
+      req.body.garageId !== undefined &&
+      String(req.body.garageId || '') !== String(expense.garageId || '')
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'Garage ownership cannot be modified directly.',
       });
     }
 
@@ -436,6 +538,13 @@ const deleteExpense = async (req, res, next) => {
       });
     }
 
+    if (req.params.vehicleId && !mongoose.Types.ObjectId.isValid(req.params.vehicleId)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid vehicle ID format.',
+      });
+    }
+
     const expense = await Expense.findById(id);
     if (!expense) {
       return res.status(404).json({
@@ -444,28 +553,23 @@ const deleteExpense = async (req, res, next) => {
       });
     }
 
-    const vehicle = await Vehicle.findById(expense.vehicleId);
-    if (!vehicle) {
+    if (req.params.vehicleId && String(expense.vehicleId || '') !== String(req.params.vehicleId)) {
       return res.status(404).json({
         success: false,
-        message: 'Associated vehicle record not found.',
+        message: 'Expense record not found.',
       });
     }
 
-    const isOwner = req.user.role === 'owner';
+    const vehicle =
+      expense.vehicleId && mongoose.Types.ObjectId.isValid(expense.vehicleId)
+        ? await Vehicle.findById(expense.vehicleId)
+        : null;
 
-    // Owner authorization: must own the vehicle
-    if (isOwner && vehicle.ownerId.toString() !== req.user._id.toString()) {
-      return res.status(403).json({
+    const authResult = authorizeExpenseMutation(req.user, expense, vehicle, 'delete');
+    if (!authResult.allowed) {
+      return res.status(authResult.status).json({
         success: false,
-        message: 'Access denied. You do not have permission to delete expenses for this vehicle.',
-      });
-    }
-
-    if (isOwner && expense.ownerId.toString() !== req.user._id.toString()) {
-      return res.status(403).json({
-        success: false,
-        message: 'Access denied. You can only delete your own expenses.',
+        message: authResult.message,
       });
     }
 

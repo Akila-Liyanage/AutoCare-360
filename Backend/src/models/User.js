@@ -72,6 +72,20 @@ const userSchema = new mongoose.Schema(
       trim: true,
       default: '',
     },
+    notificationPreferences: {
+      inAppNotifications: {
+        type: Boolean,
+        default: true,
+      },
+      serviceReminders: {
+        type: Boolean,
+        default: true,
+      },
+      documentExpiryAlerts: {
+        type: Boolean,
+        default: true,
+      },
+    },
   },
   {
     timestamps: true,

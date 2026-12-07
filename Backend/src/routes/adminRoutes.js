@@ -34,6 +34,8 @@ router.patch('/users/:id/status', updateUserStatus);
 router.patch('/users/:id/role', updateUserRole);
 router.delete('/users/:id', deleteUser);
 router.get('/user-analytics', getUserAnalytics);
-router.post('/seed-dummy-users', seedDummyUsers);
+if (process.env.NODE_ENV !== 'production') {
+  router.post('/seed-dummy-users', seedDummyUsers);
+}
 
 module.exports = router;

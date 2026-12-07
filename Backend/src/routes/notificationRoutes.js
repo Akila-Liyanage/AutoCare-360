@@ -5,18 +5,34 @@ const {
   getNotifications,
   getNotificationById,
   markNotificationRead,
+  markAllNotificationsRead,
   markNotificationUnread,
   dismissNotification,
   deleteNotification,
   getUnreadCount,
+  getNotificationSettings,
+  updateNotificationSettings,
+  createNotificationDraft,
+  getNotificationDrafts,
+  getNotificationDraftById,
+  updateNotificationDraft,
+  deleteNotificationDraft,
 } = require('../controllers/notificationController');
 const { protect } = require('../middlewares/authMiddleware');
 
 // All notification endpoints require an authenticated session
 router.use(protect);
 
-// Unread count aggregate route (registered before /:id to prevent route shadowing)
+// Aggregate, settings, draft & bulk routes (registered before /:id to prevent route shadowing)
 router.get('/unread-count', getUnreadCount);
+router.patch('/mark-all-read', markAllNotificationsRead);
+router.route('/settings').get(getNotificationSettings).patch(updateNotificationSettings);
+router.route('/drafts').post(createNotificationDraft).get(getNotificationDrafts);
+router
+  .route('/drafts/:id')
+  .get(getNotificationDraftById)
+  .patch(updateNotificationDraft)
+  .delete(deleteNotificationDraft);
 
 // Base notification collection routes
 router

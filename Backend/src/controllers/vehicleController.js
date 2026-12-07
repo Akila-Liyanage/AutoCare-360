@@ -398,52 +398,257 @@ const updateVehicle = async (req, res, next) => {
   }
 };
 
-// @desc    Lookup vehicle by registration number or VIN (BR-03: Garage vehicle search)
-// @route   GET /api/vehicles/lookup
-// @access  Private (Owner, Garage, Admin)
-const lookupVehicle = async (req, res, next) => {
+// Escape user input before constructing a safe exact-match RegExp
+const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// Minimal owner-safe vehicle projection (no User PII or ownerId object)
+const formatOwnerLookupVehicle = (vehicle) => ({
+  _id: vehicle._id,
+  registrationNumber: vehicle.registrationNumber,
+  vin: vehicle.vin,
+  manufacturer: vehicle.manufacturer,
+  model: vehicle.model,
+  manufacturingYear: vehicle.manufacturingYear,
+  vehicleType: vehicle.vehicleType,
+  currentMileage: vehicle.currentMileage,
+  fuelType: vehicle.fuelType,
+  transmission: vehicle.transmission,
+  color: vehicle.color,
+  status: vehicle.status,
+  imageUrl: vehicle.imageUrl,
+});
+
+// Minimal garage-safe vehicle projection (only fields required by Garage service/invoice workflows; no email/phone/owner _id)
+const formatGarageLookupVehicle = (vehicle) => {
+  const ownerName =
+    vehicle.ownerId && typeof vehicle.ownerId === 'object'
+      ? vehicle.ownerId.fullName || vehicle.ownerId.displayName || null
+      : null;
+
+  return {
+    _id: vehicle._id,
+    registrationNumber: vehicle.registrationNumber,
+    manufacturer: vehicle.manufacturer,
+    model: vehicle.model,
+    manufacturingYear: vehicle.manufacturingYear,
+    currentMileage: vehicle.currentMileage,
+    ...(ownerName ? { ownerId: { fullName: ownerName } } : {}),
+  };
+};
+
+// Minimal public-safe vehicle projection for anonymous Home VIN/registration verification
+// Strictly excludes ownerId, owner fullName/email/phone/address, engineNumber, VIN, insurance, documents, and service costs
+const formatPublicSearchVehicle = (vehicle) => ({
+  registrationNumber: vehicle.registrationNumber,
+  manufacturer: vehicle.manufacturer,
+  model: vehicle.model,
+  manufacturingYear: vehicle.manufacturingYear,
+  vehicleType: vehicle.vehicleType,
+  fuelType: vehicle.fuelType,
+  transmission: vehicle.transmission,
+  color: vehicle.color,
+  status: vehicle.status,
+  imageUrl: vehicle.imageUrl || '',
+  verificationStatus: 'Registered on AutoCare 360',
+});
+
+// @desc    Public-safe vehicle verification search by exact VIN or registration plate (Home search)
+// @route   GET /api/vehicles/public-search?query=...
+// @access  Public (Minimal non-PII registry check only; never returns Owner PII or private records)
+const publicSearchVehicle = async (req, res, next) => {
   try {
-    if (req.user.role === 'garage' && req.user.status !== 'active') {
-      return res.status(403).json({
+    const { query, search, vin, regNumber, registrationNumber } = req.query || {};
+    const rawTerm = query ?? search ?? vin ?? regNumber ?? registrationNumber ?? '';
+
+    if (typeof rawTerm !== 'string') {
+      return res.status(400).json({
         success: false,
-        message: 'Access denied. Only verified and active garage partners can look up customer vehicles (BR-03, BRULE-01).',
+        message: 'Please provide a valid VIN or registration number.',
       });
     }
 
-    const { regNumber, registrationNumber, vin, query } = req.query;
-    const searchTerm = (regNumber || registrationNumber || vin || query || '').trim();
+    const trimmedTerm = rawTerm.trim();
+    if (!trimmedTerm) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please provide a VIN or registration number to search.',
+      });
+    }
 
-    if (!searchTerm) {
+    if (trimmedTerm.length < 2 || trimmedTerm.length > 64 || !/^[A-Za-z0-9\s-]+$/.test(trimmedTerm)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid VIN or registration number format.',
+      });
+    }
+
+    const alphanumericCount = trimmedTerm.replace(/[^A-Za-z0-9]/g, '').length;
+    if (alphanumericCount < 2) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid VIN or registration number format.',
+      });
+    }
+
+    const normalizedTerm = trimmedTerm.replace(/\s+/g, ' ').toUpperCase();
+    const compactTerm = trimmedTerm.replace(/\s+/g, '').toUpperCase();
+    const exactNormalizedRegex = new RegExp(`^${escapeRegex(normalizedTerm)}$`, 'i');
+    const exactCompactRegex = new RegExp(`^${escapeRegex(compactTerm)}$`, 'i');
+
+    const vehicle = await Vehicle.findOne({
+      $or: [
+        { registrationNumber: normalizedTerm },
+        { registrationNumber: compactTerm },
+        { registrationNumber: exactNormalizedRegex },
+        { registrationNumber: exactCompactRegex },
+        { vin: compactTerm },
+      ],
+    }).select(
+      'registrationNumber manufacturer model manufacturingYear vehicleType fuelType transmission color status imageUrl'
+    );
+
+    if (!vehicle) {
+      return res.status(404).json({
+        success: false,
+        message: 'Vehicle not found.',
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: 'Vehicle verified on AutoCare 360 registry.',
+      data: {
+        matched: true,
+        vehicle: formatPublicSearchVehicle(vehicle),
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// @desc    Lookup vehicle by registration number or VIN (Role-aware, PII-minimized)
+// @route   GET /api/vehicles/lookup
+// @access  Private (Owner [own vehicles only], Active Garage [minimal fields], Admin)
+const lookupVehicle = async (req, res, next) => {
+  try {
+    const role = req.user?.role;
+
+    if (!['owner', 'garage', 'admin'].includes(role)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Access denied. You are not authorized to look up vehicles.',
+      });
+    }
+
+    if (role === 'garage' && req.user.status !== 'active') {
+      return res.status(403).json({
+        success: false,
+        message: 'Garage account is not active.',
+      });
+    }
+
+    const { regNumber, registrationNumber, vin, query } = req.query || {};
+    const rawTerm = regNumber ?? registrationNumber ?? vin ?? query ?? '';
+
+    if (typeof rawTerm !== 'string') {
+      return res.status(400).json({
+        success: false,
+        message: 'Please provide a valid registration number or VIN to look up.',
+      });
+    }
+
+    const trimmedTerm = rawTerm.trim();
+    if (!trimmedTerm) {
       return res.status(400).json({
         success: false,
         message: 'Please provide a registration number or VIN to look up.',
       });
     }
 
-    const cleanTerm = searchTerm.replace(/\s+/g, '').toUpperCase();
-    const regex = new RegExp(searchTerm.trim(), 'i');
+    if (trimmedTerm.length < 2 || trimmedTerm.length > 64 || !/^[A-Za-z0-9\s-]+$/.test(trimmedTerm)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid registration number or VIN format.',
+      });
+    }
 
-    const vehicle = await Vehicle.findOne({
+    const normalizedTerm = trimmedTerm.replace(/\s+/g, ' ').toUpperCase();
+    const compactTerm = trimmedTerm.replace(/\s+/g, '').toUpperCase();
+    const alphanumericCount = trimmedTerm.replace(/[^A-Za-z0-9]/g, '').length;
+
+    if (alphanumericCount < 2) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid registration number or VIN format.',
+      });
+    }
+
+    const exactNormalizedRegex = new RegExp(`^${escapeRegex(normalizedTerm)}$`, 'i');
+    const exactCompactRegex = new RegExp(`^${escapeRegex(compactTerm)}$`, 'i');
+
+    const identifierFilter = {
       $or: [
-        { registrationNumber: regex },
-        { registrationNumber: cleanTerm },
-        { vin: cleanTerm },
-        { vin: regex },
+        { registrationNumber: normalizedTerm },
+        { registrationNumber: compactTerm },
+        { registrationNumber: exactNormalizedRegex },
+        { registrationNumber: exactCompactRegex },
+        { vin: compactTerm },
+        { vin: exactCompactRegex },
       ],
-    }).populate('ownerId', 'fullName email phone displayName');
+    };
+
+    const queryFilter =
+      role === 'owner'
+        ? { ...identifierFilter, ownerId: req.user._id }
+        : identifierFilter;
+
+    let vehicle;
+    if (role === 'owner') {
+      // Never populate User document for Owner lookups
+      vehicle = await Vehicle.findOne(queryFilter);
+    } else if (role === 'garage') {
+      // Only select minimal display name fields needed by Garage UI; never email/phone/password
+      vehicle = await Vehicle.findOne(queryFilter).populate('ownerId', 'fullName displayName');
+    } else {
+      // Admin: preserve intentional admin lookup visibility with explicit safe field selection
+      vehicle = await Vehicle.findOne(queryFilter).populate('ownerId', 'fullName displayName email phone');
+    }
 
     if (!vehicle) {
       return res.status(404).json({
         success: false,
-        message: `No vehicle found matching identifier "${searchTerm}".`,
+        message: 'Vehicle not found.',
       });
     }
+
+    // Defense-in-depth owner isolation check: never reveal another owner's vehicle or PII
+    if (role === 'owner') {
+      const vehicleOwnerId =
+        vehicle.ownerId && typeof vehicle.ownerId === 'object' && vehicle.ownerId._id
+          ? vehicle.ownerId._id
+          : vehicle.ownerId;
+
+      if (!vehicleOwnerId || String(vehicleOwnerId) !== String(req.user._id)) {
+        return res.status(404).json({
+          success: false,
+          message: 'Vehicle not found.',
+        });
+      }
+    }
+
+    const responseVehicle =
+      role === 'owner'
+        ? formatOwnerLookupVehicle(vehicle)
+        : role === 'garage'
+          ? formatGarageLookupVehicle(vehicle)
+          : vehicle;
 
     return res.status(200).json({
       success: true,
       message: 'Vehicle passport retrieved successfully.',
       data: {
-        vehicle,
+        vehicle: responseVehicle,
       },
     });
   } catch (error) {
@@ -597,15 +802,67 @@ const updateVehiclePhoto = async (req, res, next) => {
   }
 };
 
-// @desc    Get quotations for a specific vehicle passport (BR-03, Owner & Garage)
+const QUOTATION_STATUS_ENUM = ['draft', 'sent', 'accepted', 'declined', 'expired'];
+const OWNER_QUOTATION_STATUS_ENUM = ['accepted', 'declined'];
+
+// @desc    Get quotations for a specific vehicle passport (BR-03, Role-scoped: Owner, Active Garage, Admin)
 // @route   GET /api/vehicles/:id/quotations
-// @access  Private (Owner, Garage, Admin)
+// @access  Private (Owner [own vehicle], Active Garage [own quotations only], Admin)
 const getVehicleQuotations = async (req, res, next) => {
   try {
     const { id } = req.params;
+    const role = req.user?.role;
+
+    if (!['owner', 'garage', 'admin'].includes(role)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Access denied. You do not have permission to view vehicle quotations.',
+      });
+    }
+
+    if (role === 'garage' && req.user.status !== 'active') {
+      return res.status(403).json({
+        success: false,
+        message: 'Garage account is not active.',
+      });
+    }
+
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid vehicle ID format.',
+      });
+    }
+
+    const vehicle = await Vehicle.findById(id);
+    if (!vehicle) {
+      return res.status(404).json({
+        success: false,
+        message: 'Vehicle not found.',
+      });
+    }
+
+    // Owner tenant isolation using authoritative Vehicle ownership
+    if (role === 'owner') {
+      const vehicleOwnerId = vehicle.ownerId?._id ? vehicle.ownerId._id : vehicle.ownerId;
+      if (!vehicleOwnerId || String(vehicleOwnerId) !== String(req.user._id)) {
+        return res.status(403).json({
+          success: false,
+          message: 'Access denied. You do not have permission to view quotations for this vehicle.',
+        });
+      }
+    }
+
+    // Garage tenant isolation: active garages only see their own quotations for this vehicle
+    const quotationFilter =
+      role === 'garage'
+        ? { vehicleId: vehicle._id, garageId: req.user._id }
+        : { vehicleId: vehicle._id };
+
     const Quotation = require('../models/Quotation');
-    const quotations = await Quotation.find({ vehicleId: id })
-      .populate('garageId', 'fullName displayName email phone city')
+    const garageSelect = role === 'admin' ? 'fullName displayName email phone city' : 'fullName displayName city';
+    const quotations = await Quotation.find(quotationFilter)
+      .populate('garageId', garageSelect)
       .sort({ createdAt: -1 });
 
     return res.status(200).json({
@@ -620,25 +877,47 @@ const getVehicleQuotations = async (req, res, next) => {
   }
 };
 
-// @desc    Update quotation status (accept/decline by vehicle owner or garage)
-// @route   PATCH /api/vehicles/quotations/:id/status
-// @access  Private (Owner & Garage)
+// @desc    Update quotation status (Garage: own quotations; Owner: accept/decline for own vehicle; Admin: override)
+// @route   PATCH/PUT /api/vehicles/quotations/:id/status and PATCH/PUT /api/garage/quotations/:id/status
+// @access  Private (Owner, Active Garage, Admin)
 const updateQuotationStatus = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const { status } = req.body;
-    const Quotation = require('../models/Quotation');
-    const Notification = require('../models/Notification');
-    const AuditLog = require('../models/AuditLog');
+    const { status } = req.body || {};
+    const role = req.user?.role;
 
-    if (!['accepted', 'declined', 'sent', 'expired'].includes(status)) {
-      return res.status(400).json({
+    if (!['owner', 'garage', 'admin'].includes(role)) {
+      return res.status(403).json({
         success: false,
-        message: 'Invalid quotation status. Must be accepted, declined, sent, or expired.',
+        message: 'Access denied. You do not have permission to update quotations.',
       });
     }
 
-    const quotation = await Quotation.findById(id).populate('garageId vehicleId');
+    if (role === 'garage' && req.user.status !== 'active') {
+      return res.status(403).json({
+        success: false,
+        message: 'Garage account is not active.',
+      });
+    }
+
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid quotation ID format.',
+      });
+    }
+
+    if (typeof status !== 'string' || !QUOTATION_STATUS_ENUM.includes(status)) {
+      return res.status(400).json({
+        success: false,
+        message: `Invalid quotation status. Must be one of: ${QUOTATION_STATUS_ENUM.join(', ')}.`,
+      });
+    }
+
+    const Quotation = require('../models/Quotation');
+    const Notification = require('../models/Notification');
+
+    const quotation = await Quotation.findById(id);
     if (!quotation) {
       return res.status(404).json({
         success: false,
@@ -646,18 +925,79 @@ const updateQuotationStatus = async (req, res, next) => {
       });
     }
 
+    // Load associated vehicle safely for Owner ownership verification & notification details
+    const vehicle =
+      quotation.vehicleId && mongoose.Types.ObjectId.isValid(quotation.vehicleId)
+        ? await Vehicle.findById(quotation.vehicleId)
+        : null;
+
+    // Role-based authorization strictly BEFORE mutating quotation state
+    if (role === 'garage') {
+      if (!quotation.garageId || String(quotation.garageId) !== String(req.user._id)) {
+        return res.status(403).json({
+          success: false,
+          message: 'Access denied. Garages can only update status for their own quotations.',
+        });
+      }
+    } else if (role === 'owner') {
+      const vehicleOwnerId = vehicle?.ownerId?._id ? vehicle.ownerId._id : vehicle?.ownerId;
+      if (!vehicle || !vehicleOwnerId || String(vehicleOwnerId) !== String(req.user._id)) {
+        return res.status(403).json({
+          success: false,
+          message: 'Access denied. You can only update quotations for vehicles you own.',
+        });
+      }
+
+      if (!OWNER_QUOTATION_STATUS_ENUM.includes(status)) {
+        return res.status(403).json({
+          success: false,
+          message: 'Access denied. Vehicle owners can only accept or decline quotations.',
+        });
+      }
+    }
+
+    // Block attempts to tamper with immutable ownership/association fields
+    if (
+      req.body.garageId !== undefined &&
+      String(req.body.garageId || '') !== String(quotation.garageId || '')
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'Quotation garage ownership cannot be modified.',
+      });
+    }
+
+    if (
+      req.body.vehicleId !== undefined &&
+      String(req.body.vehicleId || '') !== String(quotation.vehicleId || '')
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'Quotation vehicle association cannot be modified.',
+      });
+    }
+
+    if (req.body.ownerId !== undefined || req.body.createdBy !== undefined) {
+      return res.status(400).json({
+        success: false,
+        message: 'Quotation ownership or creator identity cannot be modified.',
+      });
+    }
+
+    // Only mutate status
     quotation.status = status;
     await quotation.save();
 
     // If accepted by owner, notify garage immediately
-    if (status === 'accepted' && quotation.garageId?._id) {
+    const targetGarageId = quotation.garageId?._id ? quotation.garageId._id : quotation.garageId;
+    if (status === 'accepted' && targetGarageId) {
       try {
-        const vehicleInfo = quotation.vehicleId
-          ? `${quotation.vehicleId.manufacturer || ''} ${quotation.vehicleId.model || ''} (${quotation.vehicleId.registrationNumber || ''})`
+        const vehicleInfo = vehicle
+          ? `${vehicle.manufacturer || ''} ${vehicle.model || ''} (${vehicle.registrationNumber || ''})`
           : 'Vehicle';
 
         await Notification.create({
-          userId: quotation.garageId._id,
+          userId: targetGarageId,
           title: 'Quotation Accepted by Customer',
           message: `Customer ${req.user.fullName || req.user.displayName || 'Vehicle Owner'} accepted quotation ${quotation.quotationNumber} (LKR ${(quotation.totalAmount || 0).toLocaleString()}) for ${vehicleInfo}. Service authorized.`,
           type: 'service',
@@ -668,7 +1008,7 @@ const updateQuotationStatus = async (req, res, next) => {
 
         await AuditLog.create({
           action: 'QUOTATION_ACCEPTED_BY_OWNER',
-          vehicleId: quotation.vehicleId?._id,
+          vehicleId: vehicle?._id || quotation.vehicleId,
           actorId: req.user._id,
           actorRole: req.user.role,
           actorName: req.user.fullName || req.user.displayName,
@@ -697,6 +1037,7 @@ module.exports = {
   getVehicleById,
   updateVehicle,
   lookupVehicle,
+  publicSearchVehicle,
   getVehicleAuditLogs,
   getVehicleQuotations,
   updateQuotationStatus,

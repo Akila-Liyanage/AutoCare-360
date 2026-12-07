@@ -234,17 +234,25 @@ const createServiceRecord = async (req, res, next) => {
 
     // Auto-sync Notification for Vehicle Owner (BR-04, FR-06: Notifications & Reminders)
     try {
-      await Notification.create({
-        userId: vehicle.ownerId,
-        vehicleId: vehicle._id,
-        title: isGarage ? 'New Certified Service Record' : 'Service Record Logged',
-        message: `${resolvedGarageName} recorded a maintenance milestone (${serviceRecord.serviceType}) for your ${vehicle.manufacturer} ${vehicle.model} (${vehicle.registrationNumber}).`,
-        type: 'service',
-        priority: 'medium',
-        status: 'unread',
-        source: 'service',
-        relatedServiceRecordId: serviceRecord._id,
-      });
+      const { shouldCreateNotification } = require('./notificationController');
+      const allowServiceNotification = await shouldCreateNotification(
+        vehicle.ownerId,
+        'serviceReminders'
+      );
+
+      if (allowServiceNotification) {
+        await Notification.create({
+          userId: vehicle.ownerId,
+          vehicleId: vehicle._id,
+          title: isGarage ? 'New Certified Service Record' : 'Service Record Logged',
+          message: `${resolvedGarageName} recorded a maintenance milestone (${serviceRecord.serviceType}) for your ${vehicle.manufacturer} ${vehicle.model} (${vehicle.registrationNumber}).`,
+          type: 'service',
+          priority: 'medium',
+          status: 'unread',
+          source: 'service',
+          relatedServiceRecordId: serviceRecord._id,
+        });
+      }
     } catch (notifErr) {
       console.warn('[Notification Sync Notice]:', notifErr.message);
     }

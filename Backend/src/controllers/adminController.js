@@ -600,10 +600,17 @@ const getUserAnalytics = async (req, res, next) => {
   }
 };
 
-// @desc    Seed rich dummy users for demonstration and testing
+// @desc    Seed rich dummy users for demonstration and testing (development only)
 // @route   POST /api/admin/seed-dummy-users
-// @access  Private (Admin Only)
+// @access  Private (Admin Only, non-production only)
 const seedDummyUsers = async (req, res, next) => {
+  if (process.env.NODE_ENV === 'production') {
+    return res.status(404).json({
+      success: false,
+      message: 'Not found',
+    });
+  }
+
   try {
     const dummyList = [
       {

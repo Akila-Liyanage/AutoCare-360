@@ -9,6 +9,7 @@ const {
   getVehicleById,
   updateVehicle,
   lookupVehicle,
+  publicSearchVehicle,
   getVehicleAuditLogs,
   getVehicleQuotations,
   updateQuotationStatus,
@@ -17,22 +18,41 @@ const {
 } = require('../controllers/vehicleController');
 const { getVehicleHealthScore } = require('../controllers/healthController');
 const { protect, authorize } = require('../middlewares/authMiddleware');
+const { publicEndpointRateLimiter } = require('../middlewares/rateLimitMiddleware');
 const { uploadVehicleImage, vehicleUploadDir } = require('../middlewares/vehicleUpload');
+const {
+  ALLOWED_IMAGE_EXTENSIONS,
+  resolveSafeStoredFilePath,
+} = require('../utils/uploadSecurity');
 
-// Serve uploaded vehicle photo files safely (path.basename prevents directory traversal attacks)
+// Serve uploaded vehicle photo files safely with strict path-traversal protection
 router.get('/images/:filename', (req, res) => {
-  const filename = path.basename(req.params.filename);
-  const filePath = path.join(vehicleUploadDir, filename);
+  const resolved = resolveSafeStoredFilePath(
+    vehicleUploadDir,
+    req.params.filename,
+    ALLOWED_IMAGE_EXTENSIONS
+  );
 
-  if (!fs.existsSync(filePath)) {
-    return res.status(404).json({
+  if (!resolved.valid) {
+    return res.status(resolved.status).json({
       success: false,
-      message: 'Vehicle photo not found.',
+      message: resolved.status === 404 ? 'Vehicle photo not found.' : 'Invalid vehicle photo filename.',
     });
   }
 
-  return res.sendFile(filePath);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  return res.sendFile(resolved.filePath, (err) => {
+    if (err && !res.headersSent) {
+      res.status(404).json({
+        success: false,
+        message: 'Vehicle photo not found.',
+      });
+    }
+  });
 });
+
+// Public-safe Home VIN/plate verification search (minimal non-PII vehicle summary only, rate-limited)
+router.get('/public-search', publicEndpointRateLimiter, publicSearchVehicle);
 
 // All vehicle operations below require an authenticated session
 router.use(protect);
