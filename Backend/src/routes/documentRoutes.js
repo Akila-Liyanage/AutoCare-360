@@ -1,5 +1,3 @@
-const path = require('path');
-const fs = require('fs');
 const express = require('express');
 const router = express.Router({ mergeParams: true });
 const {
@@ -8,37 +6,31 @@ const {
   getVehicleDocumentById,
   updateVehicleDocument,
   deleteVehicleDocument,
+  downloadVehicleDocumentFile,
+  downloadDocumentByFilename,
 } = require('../controllers/documentController');
-const { protect } = require('../middlewares/authMiddleware');
-const { uploadDocument, documentUploadDir } = require('../middlewares/documentUpload');
+const { protect, authorize } = require('../middlewares/authMiddleware');
+const { uploadDocument } = require('../middlewares/documentUpload');
 
-// Serve uploaded document files safely (path.basename prevents directory traversal attacks)
-router.get('/files/:filename', (req, res) => {
-  const filename = path.basename(req.params.filename);
-  const filePath = path.join(documentUploadDir, filename);
-
-  if (!fs.existsSync(filePath)) {
-    return res.status(404).json({
-      success: false,
-      message: 'Document file not found.',
-    });
-  }
-
-  return res.sendFile(filePath);
-});
-
-// All vehicle document management operations require an authenticated session
+// All vehicle document operations — including private file delivery — require authentication and role authorization
 router.use(protect);
+router.use(authorize('owner', 'garage', 'admin'));
+
+// Authorized backward-compatible filename route (registered before /:id to prevent shadowing)
+router.get('/files/:filename', downloadDocumentByFilename);
 
 router
   .route('/')
-  .post(uploadDocument, createVehicleDocument)
+  .post(authorize('owner', 'garage', 'admin'), uploadDocument, createVehicleDocument)
   .get(getVehicleDocuments);
+
+// Authorized private document file download/view route by document ID
+router.get('/:id/file', downloadVehicleDocumentFile);
 
 router
   .route('/:id')
   .get(getVehicleDocumentById)
-  .patch(updateVehicleDocument)
-  .delete(deleteVehicleDocument);
+  .patch(authorize('owner', 'garage', 'admin'), updateVehicleDocument)
+  .delete(authorize('owner', 'garage', 'admin'), deleteVehicleDocument);
 
 module.exports = router;

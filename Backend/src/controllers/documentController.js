@@ -3,7 +3,14 @@ const fs = require('fs');
 const mongoose = require('mongoose');
 const VehicleDocument = require('../models/VehicleDocument');
 const Vehicle = require('../models/Vehicle');
+const ServiceRecord = require('../models/ServiceRecord');
 const AuditLog = require('../models/AuditLog');
+const { documentUploadDir } = require('../middlewares/documentUpload');
+const {
+  ALLOWED_DOCUMENT_EXTENSIONS,
+  resolveSafeStoredFilePath,
+  containsFilesystemPath,
+} = require('../utils/uploadSecurity');
 
 // Helper to remove temporary uploaded file on validation/authorization failure
 const cleanupUploadedFile = (file) => {
@@ -14,6 +21,116 @@ const cleanupUploadedFile = (file) => {
       console.warn('[File Cleanup Warning]: Could not unlink file:', e.message);
     }
   }
+};
+
+// Shared authorization guard for reading/downloading private vehicle documents
+const authorizeDocumentRead = (user, document, vehicle) => {
+  if (!user || !user.role) {
+    return {
+      allowed: false,
+      message: 'Access denied. Authentication required.',
+    };
+  }
+
+  if (user.role === 'admin') {
+    return { allowed: true };
+  }
+
+  if (user.role === 'owner') {
+    if (!vehicle || !vehicle.ownerId || String(vehicle.ownerId) !== String(user._id)) {
+      return {
+        allowed: false,
+        message: 'Access denied. You do not have permission to view this vehicle document.',
+      };
+    }
+    return { allowed: true };
+  }
+
+  if (user.role === 'garage') {
+    if (user.status !== 'active') {
+      return {
+        allowed: false,
+        message: 'Access denied. Garage account is not active.',
+      };
+    }
+
+    if (
+      document.source !== 'verified_garage' ||
+      !document.uploadedBy ||
+      String(document.uploadedBy) !== String(user._id)
+    ) {
+      return {
+        allowed: false,
+        message: 'Access denied. Garages can only access verified documents they uploaded.',
+      };
+    }
+
+    return { allowed: true };
+  }
+
+  return {
+    allowed: false,
+    message: 'Access denied. You do not have permission to access this document.',
+  };
+};
+
+// Shared authorization guard for document update/delete mutations
+const authorizeDocumentMutation = (user, document, vehicle, action = 'modify') => {
+  if (!user || !user.role) {
+    return {
+      allowed: false,
+      message: 'Access denied. Authentication required.',
+    };
+  }
+
+  if (user.role === 'admin') {
+    return { allowed: true };
+  }
+
+  if (user.role === 'owner') {
+    if (!vehicle || !vehicle.ownerId || String(vehicle.ownerId) !== String(user._id)) {
+      return {
+        allowed: false,
+        message: `Access denied. You do not have permission to ${action} documents for this vehicle.`,
+      };
+    }
+
+    if (document.source !== 'owner_upload') {
+      return {
+        allowed: false,
+        message: `Access denied. Vehicle owners cannot ${action} documents certified or uploaded by verified garages.`,
+      };
+    }
+
+    return { allowed: true };
+  }
+
+  if (user.role === 'garage') {
+    if (user.status !== 'active') {
+      return {
+        allowed: false,
+        message: 'Garage account is not active.',
+      };
+    }
+
+    if (
+      document.source !== 'verified_garage' ||
+      !document.uploadedBy ||
+      String(document.uploadedBy) !== String(user._id)
+    ) {
+      return {
+        allowed: false,
+        message: `Access denied. Garages can only ${action} verified documents they uploaded.`,
+      };
+    }
+
+    return { allowed: true };
+  }
+
+  return {
+    allowed: false,
+    message: `Access denied. You do not have permission to ${action} this document.`,
+  };
 };
 
 // @desc    Create / Upload a new vehicle document (metadata)
@@ -50,21 +167,28 @@ const createVehicleDocument = async (req, res, next) => {
 
     const isOwner = req.user.role === 'owner';
 
-    // Owner authorization: owners can only upload documents for vehicles they own
-    if (isOwner && vehicle.ownerId.toString() !== req.user._id.toString()) {
+    // Role and ownership authorization before processing upload payload
+    if (isOwner) {
+      if (!vehicle.ownerId || String(vehicle.ownerId) !== String(req.user._id)) {
+        cleanupUploadedFile(req.file);
+        return res.status(403).json({
+          success: false,
+          message: 'Access denied. You can only upload documents for vehicles you own.',
+        });
+      }
+    } else if (req.user.role === 'garage') {
+      if (req.user.status !== 'active') {
+        cleanupUploadedFile(req.file);
+        return res.status(403).json({
+          success: false,
+          message: 'Access denied. Only verified and active garage partners can upload vehicle documents.',
+        });
+      }
+    } else if (req.user.role !== 'admin') {
       cleanupUploadedFile(req.file);
       return res.status(403).json({
         success: false,
-        message: 'Access denied. You can only upload documents for vehicles you own.',
-      });
-    }
-
-    // Garage authorization: only active verified garages can upload vehicle documents
-    if (req.user.role === 'garage' && req.user.status !== 'active') {
-      cleanupUploadedFile(req.file);
-      return res.status(403).json({
-        success: false,
-        message: 'Access denied. Only verified and active garage partners can upload vehicle documents.',
+        message: 'Access denied. You do not have permission to upload vehicle documents.',
       });
     }
 
@@ -86,7 +210,7 @@ const createVehicleDocument = async (req, res, next) => {
 
     if (req.file) {
       fileName = req.file.filename;
-      originalName = req.file.originalname;
+      originalName = path.basename(req.file.originalname || req.file.filename);
       fileUrl = `/api/documents/files/${req.file.filename}`;
       mimeType = req.file.mimetype;
       fileSize = req.file.size;
@@ -97,6 +221,13 @@ const createVehicleDocument = async (req, res, next) => {
       fileUrl = req.body.fileUrl ? String(req.body.fileUrl).trim() : '';
       mimeType = req.body.mimeType ? String(req.body.mimeType).trim() : '';
       fileSize = req.body.fileSize !== undefined ? Number(req.body.fileSize) : 0;
+
+      if (containsFilesystemPath(fileUrl) || containsFilesystemPath(fileName)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid document file reference.',
+        });
+      }
     }
 
     // Validate required fields
@@ -192,6 +323,12 @@ const createVehicleDocument = async (req, res, next) => {
       verificationStatus,
       notes: notes ? String(notes).trim() : '',
     });
+
+    // Bind newly uploaded private files to their canonical authorized document route
+    if (req.file && document._id) {
+      document.fileUrl = `/api/documents/${document._id}/file`;
+      await document.save();
+    }
 
     // Audit Trail logging (BRULE-04)
     await AuditLog.create({
@@ -310,11 +447,12 @@ const getVehicleDocumentById = async (req, res, next) => {
       });
     }
 
-    // Owner authorization: owners can inspect only their own vehicle's documents
-    if (req.user.role === 'owner' && vehicle.ownerId.toString() !== req.user._id.toString()) {
+    // Enforce role & tenant authorization (Owner owns vehicle, Active Garage uploaded doc, or Admin)
+    const readAuth = authorizeDocumentRead(req.user, document, vehicle);
+    if (!readAuth.allowed) {
       return res.status(403).json({
         success: false,
-        message: 'Access denied. You do not have permission to view this vehicle document.',
+        message: readAuth.message,
       });
     }
 
@@ -343,11 +481,32 @@ const updateVehicleDocument = async (req, res, next) => {
       });
     }
 
+    if (req.params.vehicleId && !mongoose.Types.ObjectId.isValid(req.params.vehicleId)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid vehicle ID format.',
+      });
+    }
+
     const document = await VehicleDocument.findById(id);
     if (!document) {
       return res.status(404).json({
         success: false,
         message: 'Vehicle document not found.',
+      });
+    }
+
+    if (req.params.vehicleId && String(document.vehicleId) !== String(req.params.vehicleId)) {
+      return res.status(404).json({
+        success: false,
+        message: 'Vehicle document not found.',
+      });
+    }
+
+    if (!document.vehicleId || !mongoose.Types.ObjectId.isValid(document.vehicleId)) {
+      return res.status(404).json({
+        success: false,
+        message: 'Associated vehicle record not found.',
       });
     }
 
@@ -359,47 +518,32 @@ const updateVehicleDocument = async (req, res, next) => {
       });
     }
 
+    const authResult = authorizeDocumentMutation(req.user, document, vehicle, 'modify');
+    if (!authResult.allowed) {
+      return res.status(403).json({
+        success: false,
+        message: authResult.message,
+      });
+    }
+
     const isOwner = req.user.role === 'owner';
 
-    // Owner authorization: must own the vehicle
-    if (isOwner && vehicle.ownerId.toString() !== req.user._id.toString()) {
-      return res.status(403).json({
-        success: false,
-        message: 'Access denied. You do not have permission to modify documents for this vehicle.',
-      });
-    }
-
-    // Owners can update only their own owner-uploaded documents
-    if (isOwner && document.source !== 'owner_upload') {
-      return res.status(403).json({
-        success: false,
-        message: 'Access denied. Vehicle owners cannot modify documents certified or uploaded by verified garages.',
-      });
-    }
-
-    if (isOwner && document.ownerId.toString() !== req.user._id.toString()) {
-      return res.status(403).json({
-        success: false,
-        message: 'Access denied. You can only modify your own documents.',
-      });
-    }
-
     // Prevent modification of immutable fields
-    if (req.body.vehicleId && req.body.vehicleId.toString() !== document.vehicleId.toString()) {
+    if (req.body.vehicleId && String(req.body.vehicleId) !== String(document.vehicleId || '')) {
       return res.status(400).json({
         success: false,
         message: 'Vehicle association cannot be modified once a document is created.',
       });
     }
 
-    if (req.body.ownerId && req.body.ownerId.toString() !== document.ownerId.toString()) {
+    if (req.body.ownerId && String(req.body.ownerId) !== String(document.ownerId || '')) {
       return res.status(400).json({
         success: false,
         message: 'Document ownership cannot be modified directly.',
       });
     }
 
-    if (req.body.uploadedBy && req.body.uploadedBy.toString() !== document.uploadedBy.toString()) {
+    if (req.body.uploadedBy && String(req.body.uploadedBy) !== String(document.uploadedBy || '')) {
       return res.status(400).json({
         success: false,
         message: 'Uploader identity cannot be modified.',
@@ -558,11 +702,32 @@ const deleteVehicleDocument = async (req, res, next) => {
       });
     }
 
+    if (req.params.vehicleId && !mongoose.Types.ObjectId.isValid(req.params.vehicleId)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid vehicle ID format.',
+      });
+    }
+
     const document = await VehicleDocument.findById(id);
     if (!document) {
       return res.status(404).json({
         success: false,
         message: 'Vehicle document not found.',
+      });
+    }
+
+    if (req.params.vehicleId && String(document.vehicleId) !== String(req.params.vehicleId)) {
+      return res.status(404).json({
+        success: false,
+        message: 'Vehicle document not found.',
+      });
+    }
+
+    if (!document.vehicleId || !mongoose.Types.ObjectId.isValid(document.vehicleId)) {
+      return res.status(404).json({
+        success: false,
+        message: 'Associated vehicle record not found.',
       });
     }
 
@@ -574,32 +739,16 @@ const deleteVehicleDocument = async (req, res, next) => {
       });
     }
 
-    const isOwner = req.user.role === 'owner';
-
-    // Owner authorization: must own the vehicle
-    if (isOwner && vehicle.ownerId.toString() !== req.user._id.toString()) {
+    // Verify authorization STRICTLY BEFORE deleting physical file or DB record
+    const authResult = authorizeDocumentMutation(req.user, document, vehicle, 'delete');
+    if (!authResult.allowed) {
       return res.status(403).json({
         success: false,
-        message: 'Access denied. You do not have permission to delete documents for this vehicle.',
+        message: authResult.message,
       });
     }
 
-    // Owners can delete only their own owner-uploaded documents
-    if (isOwner && document.source !== 'owner_upload') {
-      return res.status(403).json({
-        success: false,
-        message: 'Access denied. Vehicle owners cannot delete documents certified or uploaded by verified garages.',
-      });
-    }
-
-    if (isOwner && document.ownerId.toString() !== req.user._id.toString()) {
-      return res.status(403).json({
-        success: false,
-        message: 'Access denied. You can only delete your own documents.',
-      });
-    }
-
-    // Clean up physical file on disk if it exists
+    // Clean up physical file on disk if it exists (only after authorization succeeds)
     if (document.fileName) {
       const filePath = path.join(__dirname, '../../uploads/documents', path.basename(document.fileName));
       if (fs.existsSync(filePath)) {
@@ -636,10 +785,180 @@ const deleteVehicleDocument = async (req, res, next) => {
   }
 };
 
+// Extract backward-compatible stored filename from document.fileName or legacy fileUrl
+const extractStoredDocumentFilename = (document) => {
+  if (document?.fileName && typeof document.fileName === 'string' && document.fileName.trim()) {
+    const raw = document.fileName.trim();
+    if (!raw.includes('..') && !raw.includes('/') && !raw.includes('\\')) {
+      return raw;
+    }
+  }
+  if (document?.fileUrl && typeof document.fileUrl === 'string') {
+    const cleaned = document.fileUrl.split('?')[0].trim();
+    const base = path.basename(cleaned);
+    if (base && base !== 'file' && !base.includes('..')) {
+      return base;
+    }
+  }
+  return '';
+};
+
+const sendPrivateDocumentFile = (res, filePath, displayName, forceDownload = false) => {
+  const safeDisplay = path
+    .basename(String(displayName || path.basename(filePath)))
+    .replace(/[^a-zA-Z0-9._ -]/g, '_');
+  const disposition = forceDownload ? 'attachment' : 'inline';
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.setHeader('Content-Disposition', `${disposition}; filename="${safeDisplay}"`);
+  return res.sendFile(filePath, (err) => {
+    if (err && !res.headersSent) {
+      res.status(404).json({
+        success: false,
+        message: 'Document file not found.',
+      });
+    }
+  });
+};
+
+// @desc    Download/view a private vehicle document by ID (strictly authorized before disk access)
+// @route   GET /api/documents/:id/file
+// @access  Private (Owner of vehicle, Uploading Active Garage, or Admin)
+const downloadVehicleDocumentFile = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+
+    if (!id || !mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid document ID format.',
+      });
+    }
+
+    const document = await VehicleDocument.findById(id);
+    if (!document) {
+      return res.status(404).json({
+        success: false,
+        message: 'Vehicle document not found.',
+      });
+    }
+
+    const vehicle = await Vehicle.findById(document.vehicleId);
+    if (!vehicle) {
+      return res.status(404).json({
+        success: false,
+        message: 'Associated vehicle record not found.',
+      });
+    }
+
+    const readAuth = authorizeDocumentRead(req.user, document, vehicle);
+    if (!readAuth.allowed) {
+      return res.status(403).json({
+        success: false,
+        message: readAuth.message,
+      });
+    }
+
+    const candidateFilename = extractStoredDocumentFilename(document);
+    const resolved = resolveSafeStoredFilePath(
+      documentUploadDir,
+      candidateFilename,
+      ALLOWED_DOCUMENT_EXTENSIONS
+    );
+
+    if (!resolved.valid) {
+      return res.status(resolved.status).json({
+        success: false,
+        message: resolved.status === 404 ? 'Document file not found.' : 'Invalid document file reference.',
+      });
+    }
+
+    const forceDownload = req.query?.download === 'true';
+    return sendPrivateDocumentFile(
+      res,
+      resolved.filePath,
+      document.originalName || resolved.safeFilename,
+      forceDownload
+    );
+  } catch (error) {
+    next(error);
+  }
+};
+
+// @desc    Backward-compatible authorized access for /api/documents/files/:filename
+// @route   GET /api/documents/files/:filename
+// @access  Private (Authorized Owner, Uploading Active Garage, or Admin)
+const downloadDocumentByFilename = async (req, res, next) => {
+  try {
+    const resolved = resolveSafeStoredFilePath(
+      documentUploadDir,
+      req.params.filename,
+      ALLOWED_DOCUMENT_EXTENSIONS
+    );
+
+    if (!resolved.valid) {
+      return res.status(resolved.status).json({
+        success: false,
+        message: resolved.status === 404 ? 'Document file not found.' : 'Invalid document filename.',
+      });
+    }
+
+    if (req.user.role !== 'admin') {
+      const escapedName = resolved.safeFilename.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const suffixRegex = new RegExp(`/${escapedName}$`);
+
+      const document = await VehicleDocument.findOne({
+        $or: [{ fileName: resolved.safeFilename }, { fileUrl: suffixRegex }],
+      });
+
+      let authorized = false;
+
+      if (document) {
+        const vehicle = await Vehicle.findById(document.vehicleId);
+        const readAuth = authorizeDocumentRead(req.user, document, vehicle);
+        authorized = readAuth.allowed;
+      } else {
+        // Fallback check for service-record invoice/media attachments uploaded via /api/services/upload
+        const serviceRec = await ServiceRecord.findOne({
+          $or: [{ invoiceUrl: suffixRegex }, { photos: suffixRegex }],
+        });
+
+        if (serviceRec) {
+          if (req.user.role === 'owner') {
+            const vehicle = await Vehicle.findById(serviceRec.vehicleId);
+            authorized = Boolean(
+              vehicle && vehicle.ownerId && String(vehicle.ownerId) === String(req.user._id)
+            );
+          } else if (req.user.role === 'garage' && req.user.status === 'active') {
+            authorized = Boolean(
+              serviceRec.garageId && String(serviceRec.garageId) === String(req.user._id)
+            );
+          }
+        }
+      }
+
+      if (!authorized) {
+        return res.status(403).json({
+          success: false,
+          message: 'Access denied. You do not have permission to access this file.',
+        });
+      }
+    }
+
+    const forceDownload = req.query?.download === 'true';
+    return sendPrivateDocumentFile(res, resolved.filePath, resolved.safeFilename, forceDownload);
+  } catch (error) {
+    next(error);
+  }
+};
+
 module.exports = {
   createVehicleDocument,
   getVehicleDocuments,
   getVehicleDocumentById,
   updateVehicleDocument,
   deleteVehicleDocument,
+  downloadVehicleDocumentFile,
+  downloadDocumentByFilename,
+  authorizeDocumentRead,
 };

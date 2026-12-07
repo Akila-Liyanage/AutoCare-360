@@ -30,6 +30,8 @@ import {
   type BackendVehicleDocument
 } from '../../services/documentService';
 import { getMyVehicles, type Vehicle } from '../../services/vehicleService';
+import api from '../../services/api';
+import { resolveImageUrl } from '../../utils/imageUrl';
 import '../../styles/documents.css';
 
 interface ToastState {
@@ -382,34 +384,41 @@ const VehicleDocumentsPage: React.FC = () => {
     showToast(`Ledger hash ${hash.substring(0, 10)}... copied to clipboard!`);
   };
 
-  // Download / View real certificate file
-  const handleDownload = (doc: VehicleDocument) => {
-    let targetUrl = doc.fileUrl;
-    if (!targetUrl) {
-      const lower = `${doc.title || ''} ${doc.fileName || ''} ${doc.category || ''}`.toLowerCase();
-      if (lower.includes('insurance')) {
-        targetUrl = '/uploads/documents/Comprehensive_Insurance_Policy.pdf';
-      } else if (lower.includes('emission') || lower.includes('green')) {
-        targetUrl = '/uploads/documents/Emission_Test_Certificate.pdf';
-      } else if (lower.includes('cr') || lower.includes('registration') || lower.includes('book')) {
-        targetUrl = '/uploads/documents/CR_Book_Copy_WP_CAR_1010.pdf';
-      } else if (lower.includes('invoice') || lower.includes('bill')) {
-        targetUrl = '/uploads/invoices/PAW_INV_31800.pdf';
-      } else {
-        targetUrl = '/uploads/documents/Revenue_License_WP_CAR_1010.pdf';
+  // Download / View real private certificate file via authorized backend route
+  const handleDownload = async (doc: VehicleDocument) => {
+    const isObjectId = /^[a-f\d]{24}$/i.test(doc.id);
+    const downloadName =
+      doc.fileName || `${(doc.title || 'Vehicle_Document').replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`;
+
+    if (doc.fileUrl && /^https?:\/\//i.test(doc.fileUrl.trim())) {
+      const fullUrl = resolveImageUrl(doc.fileUrl);
+      if (fullUrl) {
+        window.open(fullUrl, '_blank', 'noopener,noreferrer');
       }
+      return;
     }
 
-    const hostBase = 'http://localhost:5000';
-    const fullUrl = targetUrl.startsWith('http') ? targetUrl : `${hostBase}${targetUrl}`;
-    const link = document.createElement('a');
-    link.href = fullUrl;
-    link.target = '_blank';
-    link.download = doc.fileName || `${(doc.title || 'Vehicle_Document').replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    showToast(`Downloading verified certificate: ${doc.title || doc.fileName}`);
+    if (!isObjectId) {
+      showToast('Document file URL is unavailable.');
+      return;
+    }
+
+    try {
+      const res = await api.get<Blob>(`/documents/${doc.id}/file?download=true`, {
+        responseType: 'blob',
+      });
+      const blobUrl = URL.createObjectURL(res.data);
+      const link = document.createElement('a');
+      link.href = blobUrl;
+      link.download = downloadName;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+      showToast(`Downloading verified certificate: ${doc.title || doc.fileName}`);
+    } catch {
+      showToast('Unable to download document. Please verify your permissions or try again.');
+    }
   };
 
   // View document details action
