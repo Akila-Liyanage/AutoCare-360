@@ -64,17 +64,6 @@ export const MyVehiclesPage: React.FC = () => {
     return `${km.toLocaleString()} km`;
   };
 
-  // Visual placeholder for Trust Score percentage matching Figma (92%, 78%)
-  // Note: FR-10 AI calculation is NOT implemented yet; this is a temporary visual-only badge.
-  const getDisplayTrustScore = (vehicle: Vehicle): { score: number; isHigh: boolean } => {
-    const seed = (vehicle.manufacturingYear || 2022) + (vehicle.model?.length || 0);
-    const score = seed % 2 === 0 ? 92 : 78;
-    return {
-      score,
-      isHigh: score >= 85,
-    };
-  };
-
   return (
     <div className="autocare-my-vehicles-page">
       <Navbar />
@@ -153,8 +142,8 @@ export const MyVehiclesPage: React.FC = () => {
             <>
               <div className="autocare-vehicles-grid">
                 {vehicles.map((vehicle) => {
-                  const trust = getDisplayTrustScore(vehicle);
                   const resolvedImg = resolveImageUrl(vehicle.imageUrl?.trim());
+                  const isActivePassport = vehicle.status !== 'Archived';
 
                   return (
                     <div
@@ -237,16 +226,15 @@ export const MyVehiclesPage: React.FC = () => {
 
                       {/* Middle: Vehicle Metadata */}
                       <div className="autocare-card-body">
-                        {/* Top Row: Title + Trust Badge */}
+                        {/* Top Row: Title + Passport Status Badge */}
                         <div className="autocare-card-title-row">
                           <h2 className="autocare-card-title">
                             {vehicle.manufacturer} {vehicle.model} {vehicle.manufacturingYear}
                           </h2>
                           <span
-                            className={`autocare-trust-score-badge ${trust.isHigh ? 'is-high' : 'is-mid'
-                              }`}
+                            className={`autocare-trust-score-badge ${isActivePassport ? 'is-high' : 'is-mid'}`}
                           >
-                            {trust.score}%
+                            {isActivePassport ? 'Passport Verified' : 'Archived'}
                           </span>
                         </div>
 

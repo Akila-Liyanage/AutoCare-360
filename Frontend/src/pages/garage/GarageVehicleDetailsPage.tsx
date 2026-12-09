@@ -53,11 +53,16 @@ export const GarageVehicleDetailsPage: React.FC = () => {
 
   const [vehicle, setVehicle] = useState<VehicleDetails | null>(null);
   const [services, setServices] = useState<ServiceItem[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
+  const [loading, setLoading] = useState<boolean>(Boolean(id));
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [servicesError, setServicesError] = useState<string | null>(null);
 
   useEffect(() => {
     let isMounted = true;
     const fetchVehicleData = async () => {
+      setLoading(true);
+      setLoadError(null);
+      setServicesError(null);
       try {
         // Fetch Vehicle details
         const vRes = await api.get(`/vehicles/${id}`);
@@ -67,17 +72,31 @@ export const GarageVehicleDetailsPage: React.FC = () => {
         }
 
         // Fetch Service records for this vehicle
-        const sRes = await api.get(`/services?vehicleId=${id}`);
-        if (isMounted) {
-          const sList =
-            (Array.isArray(sRes.data?.data?.serviceRecords) && sRes.data.data.serviceRecords) ||
-            (Array.isArray(sRes.data?.data) && sRes.data.data) ||
-            (Array.isArray(sRes.data?.serviceRecords) && sRes.data.serviceRecords) ||
-            [];
-          setServices(sList);
+        try {
+          const sRes = await api.get(`/services?vehicleId=${id}`);
+          if (isMounted) {
+            const sList =
+              (Array.isArray(sRes.data?.data?.records) && sRes.data.data.records) ||
+              (Array.isArray(sRes.data?.data?.serviceRecords) && sRes.data.data.serviceRecords) ||
+              (Array.isArray(sRes.data?.data) && sRes.data.data) ||
+              (Array.isArray(sRes.data?.records) && sRes.data.records) ||
+              (Array.isArray(sRes.data?.serviceRecords) && sRes.data.serviceRecords) ||
+              [];
+            setServices(sList);
+          }
+        } catch (svcErr) {
+          console.error('Failed to load vehicle service records:', svcErr);
+          if (isMounted) {
+            setServices([]);
+            setServicesError('Unable to load service records for this vehicle right now.');
+          }
         }
       } catch (err) {
         console.error('Failed to load vehicle details:', err);
+        if (isMounted) {
+          setVehicle(null);
+          setLoadError('Unable to load vehicle details. Please try again.');
+        }
       } finally {
         if (isMounted) setLoading(false);
       }
@@ -105,9 +124,11 @@ export const GarageVehicleDetailsPage: React.FC = () => {
     return (
       <GarageLayout activeItem="Vehicles" breadcrumbCurrent="Vehicle Details">
         <div style={{ textAlign: 'center', padding: '60px 20px' }}>
-          <h2 style={{ color: '#0A1128', marginBottom: '10px' }}>Vehicle Not Found</h2>
+          <h2 style={{ color: '#0A1128', marginBottom: '10px' }}>
+            {loadError ? 'Unable to Load Vehicle' : 'Vehicle Not Found'}
+          </h2>
           <p style={{ color: '#64748B', marginBottom: '20px' }}>
-            The requested vehicle passport could not be located in the ledger.
+            {loadError || 'The requested vehicle passport could not be located in the ledger.'}
           </p>
           <button
             type="button"
@@ -128,10 +149,34 @@ export const GarageVehicleDetailsPage: React.FC = () => {
         month: 'short',
         year: 'numeric',
       })
-    : '21 Sep 2026';
+    : 'No records yet';
 
   const totalCost = services.reduce((sum, s) => sum + (s.totalCost || 0), 0);
-  const nextMileage = (vehicle.currentMileage || 45000) + 5000;
+  const verifiedServicesCount = services.filter((s) => s.verificationStatus === 'verified').length;
+  const nextMileage =
+    typeof vehicle.currentMileage === 'number' ? vehicle.currentMileage + 5000 : null;
+  const nextServiceDateFormatted = latestService?.serviceDate
+    ? (() => {
+        const d = new Date(latestService.serviceDate);
+        if (Number.isNaN(d.getTime())) return null;
+        d.setMonth(d.getMonth() + 3);
+        return d.toLocaleDateString('en-GB', {
+          day: '2-digit',
+          month: 'short',
+          year: 'numeric',
+        });
+      })()
+    : null;
+  const vehicleSpecsLine =
+    [vehicle.manufacturingYear, vehicle.fuelType, vehicle.transmission, vehicle.color]
+      .filter((val) => val !== undefined && val !== null && String(val).trim() !== '')
+      .join(' · ') || 'Specifications not recorded';
+  const ownerDisplayName =
+    vehicle.ownerId?.fullName || vehicle.ownerId?.displayName || 'Not available';
+  const ownerInitial =
+    vehicle.ownerId?.fullName?.trim()?.[0]?.toUpperCase() ||
+    vehicle.ownerId?.displayName?.trim()?.[0]?.toUpperCase() ||
+    '?';
 
   return (
     <GarageLayout activeItem="Vehicles" breadcrumbCurrent="Vehicle Details">
@@ -277,8 +322,7 @@ export const GarageVehicleDetailsPage: React.FC = () => {
             </div>
 
             <p style={{ margin: 0, fontSize: '12.5px', color: '#64748B' }}>
-              {vehicle.manufacturingYear || '2021'} · {vehicle.fuelType || 'Hybrid'} ·{' '}
-              {vehicle.transmission || 'Automatic'} · {vehicle.color || 'Pearl White'}
+              {vehicleSpecsLine}
             </p>
           </div>
         </div>
@@ -347,10 +391,12 @@ export const GarageVehicleDetailsPage: React.FC = () => {
             Latest recorded odometer
           </span>
           <div style={{ fontSize: '22px', fontWeight: 800, color: '#0A1128', margin: '4px 0' }}>
-            {(vehicle.currentMileage || 0).toLocaleString()} km
+            {typeof vehicle.currentMileage === 'number'
+              ? `${vehicle.currentMileage.toLocaleString()} km`
+              : 'N/A'}
           </div>
           <p style={{ margin: 0, fontSize: '11.5px', color: '#64748B' }}>
-            Recorded {latestDateFormatted}
+            {latestService?.serviceDate ? `Recorded ${latestDateFormatted}` : 'Current odometer reading'}
           </p>
         </div>
 
@@ -369,7 +415,7 @@ export const GarageVehicleDetailsPage: React.FC = () => {
             {latestDateFormatted}
           </div>
           <p style={{ margin: 0, fontSize: '11.5px', color: '#0056A2', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-            {latestService?.serviceType || 'Periodic Inspection'}
+            {latestService?.serviceType || 'No service logged yet'}
           </p>
         </div>
 
@@ -385,10 +431,10 @@ export const GarageVehicleDetailsPage: React.FC = () => {
             Service records
           </span>
           <div style={{ fontSize: '22px', fontWeight: 800, color: '#0A1128', margin: '4px 0' }}>
-            {services.length} verified
+            {services.length} {services.length === 1 ? 'record' : 'records'}
           </div>
           <p style={{ margin: 0, fontSize: '11.5px', color: '#50B748' }}>
-            All committed to the ledger
+            {verifiedServicesCount} verified on ledger
           </p>
         </div>
 
@@ -454,7 +500,22 @@ export const GarageVehicleDetailsPage: React.FC = () => {
 
           {/* Timeline Cards */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-            {services.length === 0 ? (
+            {servicesError ? (
+              <div
+                role="alert"
+                style={{
+                  textAlign: 'center',
+                  padding: '24px',
+                  color: '#B91C1C',
+                  background: '#FEF2F2',
+                  border: '1px solid #FECACA',
+                  borderRadius: '10px',
+                  fontSize: '13px',
+                }}
+              >
+                {servicesError}
+              </div>
+            ) : services.length === 0 ? (
               <div style={{ textAlign: 'center', padding: '30px', color: '#64748B', fontSize: '13px' }}>
                 No maintenance entries logged for this vehicle yet. Click <strong>Add Service Entry</strong> to publish the first record.
               </div>
@@ -522,7 +583,7 @@ export const GarageVehicleDetailsPage: React.FC = () => {
                     </div>
 
                     <p style={{ margin: '0 0 10px 0', fontSize: '12.5px', color: '#475569', lineHeight: '18px' }}>
-                      {item.workPerformed || 'Certified periodic maintenance and inspection completed.'}
+                      {item.workPerformed || 'No detailed service notes recorded.'}
                     </p>
 
                     <div
@@ -537,7 +598,7 @@ export const GarageVehicleDetailsPage: React.FC = () => {
                       }}
                     >
                       <span>
-                        {item.garageName || 'Perera Auto Works'} · BR-03
+                        {item.garageName || 'Verified Workshop'} · BR-03
                       </span>
                       <span>
                         Hash: {item._id.slice(-8).toUpperCase()} · Verified Invoice
@@ -580,12 +641,12 @@ export const GarageVehicleDetailsPage: React.FC = () => {
                   justifyContent: 'center',
                 }}
               >
-                {vehicle.ownerId?.fullName ? vehicle.ownerId.fullName[0].toUpperCase() : 'CP'}
+                {ownerInitial}
               </div>
 
               <div>
                 <div style={{ fontSize: '13.5px', fontWeight: 700, color: '#0A1128' }}>
-                  {vehicle.ownerId?.fullName || vehicle.ownerId?.displayName || 'Chathura Perera'}
+                  {ownerDisplayName}
                 </div>
                 <span
                   style={{
@@ -597,7 +658,7 @@ export const GarageVehicleDetailsPage: React.FC = () => {
                     fontWeight: 600,
                   }}
                 >
-                  Linked owner
+                  {vehicle.ownerId ? 'Linked owner' : 'Owner unavailable'}
                 </span>
               </div>
             </div>
@@ -605,11 +666,11 @@ export const GarageVehicleDetailsPage: React.FC = () => {
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '12.5px', color: '#334155' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <Phone size={14} style={{ color: '#64748B' }} />
-                <span>{vehicle.ownerId?.phone || '+94 77 112 2334'}</span>
+                <span>{vehicle.ownerId?.phone || 'Not available'}</span>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <Mail size={14} style={{ color: '#64748B' }} />
-                <span>{vehicle.ownerId?.email || 'owner@gmail.com'}</span>
+                <span>{vehicle.ownerId?.email || 'Not available'}</span>
               </div>
             </div>
 
@@ -646,7 +707,11 @@ export const GarageVehicleDetailsPage: React.FC = () => {
             </div>
 
             <div style={{ fontSize: '15px', fontWeight: 800, color: '#0A1128', margin: '6px 0 4px 0' }}>
-              {nextMileage.toLocaleString()} km or 21 Dec 2026
+              {nextMileage !== null && nextServiceDateFormatted
+                ? `${nextMileage.toLocaleString()} km or ${nextServiceDateFormatted}`
+                : nextMileage !== null
+                ? `${nextMileage.toLocaleString()} km`
+                : nextServiceDateFormatted || 'Not scheduled yet'}
             </div>
             <p style={{ margin: 0, fontSize: '12px', color: '#64748B', lineHeight: '16px' }}>
               Whichever comes first. Based on a 5,000 km / 3 month oil service interval.
@@ -669,7 +734,7 @@ export const GarageVehicleDetailsPage: React.FC = () => {
               </span>
             </div>
             <p style={{ margin: 0, fontSize: '12px', color: '#166534', lineHeight: '17px' }}>
-              Committed entries are tamper-proof. Unlike version descriptions or illustrative design content, the latest {vehicle.manufacturer} {vehicle.model} record matches your dashboard.
+              Committed entries for {vehicle.manufacturer} {vehicle.model} are stored on the AutoCare 360 vehicle ledger and synchronized across owner and garage views.
             </p>
           </section>
         </div>

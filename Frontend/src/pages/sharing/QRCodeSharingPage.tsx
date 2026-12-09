@@ -54,23 +54,6 @@ interface RecentQRCodeItem {
   status: 'Expired' | 'Revoked' | 'Active';
 }
 
-const INITIAL_RECENT_QR_CODES: RecentQRCodeItem[] = [
-  {
-    id: 'qr-1',
-    purpose: 'Insurance inspection',
-    date: '19 Sep 2026',
-    scans: '7 / 10 scans',
-    status: 'Expired',
-  },
-  {
-    id: 'qr-2',
-    purpose: 'Vehicle verification',
-    date: '08 Sep 2026',
-    scans: '2 / 5 scans',
-    status: 'Revoked',
-  },
-];
-
 export const QRCodeSharingPage: React.FC = () => {
   const { user } = useAuth();
   const ownerId = user?._id;
@@ -78,6 +61,7 @@ export const QRCodeSharingPage: React.FC = () => {
 
   // Registered vehicles state
   const [vehiclesList, setVehiclesList] = useState<Vehicle[]>([]);
+  const [isLoadingVehicles, setIsLoadingVehicles] = useState<boolean>(true);
   const [selectedVehicleId, setSelectedVehicleId] = useState<string>('');
   const [hasSavedDraft, setHasSavedDraft] = useState<boolean>(false);
 
@@ -87,7 +71,7 @@ export const QRCodeSharingPage: React.FC = () => {
   );
 
   // Vehicle & Record scope state (BR-06)
-  const [vehicle, setVehicle] = useState('WP CAA-1234 · Toyota Corolla');
+  const [vehicle, setVehicle] = useState<string>('');
   const [permissionScope, setPermissionScope] = useState<ShareLinkPermissionLevel>(
     DEFAULT_QR_DRAFT_FIELDS.permissionScope
   );
@@ -102,11 +86,13 @@ export const QRCodeSharingPage: React.FC = () => {
   const [scanLimit, setScanLimit] = useState(DEFAULT_QR_DRAFT_FIELDS.scanLimit);
   const [recipientName, setRecipientName] = useState('Prospective Buyer');
 
-  // Recent QR codes
-  const [recentCodes, setRecentCodes] = useState<RecentQRCodeItem[]>(INITIAL_RECENT_QR_CODES);
+  // Recent QR codes (real backend history only — never seeded with fake entries)
+  const [recentCodes, setRecentCodes] = useState<RecentQRCodeItem[]>([]);
+  const [isLoadingHistory, setIsLoadingHistory] = useState<boolean>(true);
 
-  // Dynamic QR Payload state
-  const [qrToken, setQrToken] = useState('AC360-SAMPLE-BUYER-QR');
+  // Dynamic QR Payload state (real backend-generated token only — null until created)
+  const [qrToken, setQrToken] = useState<string | null>(null);
+  const [activeExpiryHours, setActiveExpiryHours] = useState<number>(DEFAULT_QR_DRAFT_FIELDS.durationHours);
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
 
   const applyDraftForVehicle = useCallback(
@@ -137,20 +123,36 @@ export const QRCodeSharingPage: React.FC = () => {
 
   // Load real user vehicles and recent share links on mount
   React.useEffect(() => {
+    let isMounted = true;
+
     getMyVehicles()
       .then((vehicles) => {
-        if (vehicles && vehicles.length > 0) {
-          setVehiclesList(vehicles);
-          setSelectedVehicleId(vehicles[0]._id);
-          setVehicle(`${vehicles[0].registrationNumber} · ${vehicles[0].manufacturer} ${vehicles[0].model}`);
-          applyDraftForVehicle(vehicles[0]._id);
+        if (!isMounted) return;
+        const list = Array.isArray(vehicles) ? vehicles : [];
+        setVehiclesList(list);
+        if (list.length > 0) {
+          setSelectedVehicleId(list[0]._id);
+          setVehicle(`${list[0].registrationNumber} · ${list[0].manufacturer} ${list[0].model}`);
+          applyDraftForVehicle(list[0]._id);
+        } else {
+          setSelectedVehicleId('');
+          setVehicle('');
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!isMounted) return;
+        setVehiclesList([]);
+        setSelectedVehicleId('');
+        setVehicle('');
+      })
+      .finally(() => {
+        if (isMounted) setIsLoadingVehicles(false);
+      });
 
     getShareLinks()
       .then((links) => {
-        if (links && links.length > 0) {
+        if (!isMounted) return;
+        if (Array.isArray(links) && links.length > 0) {
           const mapped: RecentQRCodeItem[] = links.slice(0, 5).map((l) => ({
             id: l._id,
             purpose: l.purpose || 'Vehicle verification',
@@ -159,9 +161,20 @@ export const QRCodeSharingPage: React.FC = () => {
             status: l.status === 'active' ? 'Active' : l.status === 'expired' ? 'Expired' : 'Revoked',
           }));
           setRecentCodes(mapped);
+        } else {
+          setRecentCodes([]);
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (isMounted) setRecentCodes([]);
+      })
+      .finally(() => {
+        if (isMounted) setIsLoadingHistory(false);
+      });
+
+    return () => {
+      isMounted = false;
+    };
   }, [applyDraftForVehicle]);
 
   // Toast feedback state
@@ -230,6 +243,12 @@ export const QRCodeSharingPage: React.FC = () => {
   };
 
   const handleGenerateQR = async () => {
+    const targetVehicle = vehiclesList.find((v) => v._id === selectedVehicleId);
+    if (!targetVehicle) {
+      showToast('No vehicles available. Add a vehicle before generating a QR share link.', 'error');
+      return;
+    }
+
     if (permissionScope === 'selected' && selectedSections.length === 0) {
       showToast('Select at least one section for Selected Records QR sharing.', 'info');
       return;
@@ -237,50 +256,51 @@ export const QRCodeSharingPage: React.FC = () => {
 
     try {
       setIsGenerating(true);
-      const targetVehicle = vehiclesList.find((v) => v._id === selectedVehicleId) || vehiclesList[0];
       const parsedLimit = parseInt(scanLimit, 10) || 10;
       const expiresDate = new Date(Date.now() + durationHours * 3600 * 1000).toISOString();
 
-      if (targetVehicle) {
-        const res = await createShareLink({
-          vehicleId: targetVehicle._id,
-          recipientName: recipientName.trim() || (purpose === 'Vehicle sale' ? 'Prospective Buyer' : 'Verification Officer'),
-          purpose: purpose,
-          permissionLevel: permissionScope,
-          allowedSections: permissionScope === 'selected' ? selectedSections : [],
-          expiresAt: expiresDate,
-          maxViews: parsedLimit,
-        });
+      const res = await createShareLink({
+        vehicleId: targetVehicle._id,
+        recipientName: recipientName.trim() || (purpose === 'Vehicle sale' ? 'Prospective Buyer' : 'Verification Officer'),
+        purpose: purpose,
+        permissionLevel: permissionScope,
+        allowedSections: permissionScope === 'selected' ? selectedSections : [],
+        expiresAt: expiresDate,
+        maxViews: parsedLimit,
+      });
 
-        const token = res.rawToken;
-        setQrToken(token);
-
-        const newRecentItem: RecentQRCodeItem = {
-          id: res.shareLink._id,
-          purpose,
-          date: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
-          scans: `0 / ${parsedLimit} scans`,
-          status: 'Active',
-        };
-        setRecentCodes((prev) => [newRecentItem, ...prev.slice(0, 4)]);
-        clearQRShareDraft(ownerId, targetVehicle._id);
-        setHasSavedDraft(false);
-        showToast(`Purpose-bound QR code generated for ${purpose}!`, 'success');
-      } else {
-        const randomSuffix = Math.random().toString(36).substring(2, 7).toUpperCase();
-        const newCode = `AC360-${purpose.slice(0, 3).toUpperCase()}-${randomSuffix}-${vehicleNumber.replace(/[^a-zA-Z0-9]/g, '')}`;
-        setQrToken(newCode);
-        showToast(`Demo QR code generated for ${purpose}!`, 'success');
+      const token = res?.rawToken;
+      if (!token) {
+        throw new Error('Server did not return a valid share token. Please try again.');
       }
+
+      setQrToken(token);
+      setActiveExpiryHours(durationHours);
+
+      const newRecentItem: RecentQRCodeItem = {
+        id: res.shareLink._id,
+        purpose,
+        date: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+        scans: `0 / ${parsedLimit} scans`,
+        status: 'Active',
+      };
+      setRecentCodes((prev) => [newRecentItem, ...prev.slice(0, 4)]);
+      clearQRShareDraft(ownerId, targetVehicle._id);
+      setHasSavedDraft(false);
+      showToast(`Purpose-bound QR code generated for ${purpose}!`, 'success');
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to generate QR code.';
-      showToast(msg, 'info');
+      showToast(msg, 'error');
     } finally {
       setIsGenerating(false);
     }
   };
 
   const handleDownload = () => {
+    if (!qrToken) {
+      showToast('Generate a QR share link first before downloading.', 'info');
+      return;
+    }
     const svg = document.getElementById('autocare-qr-code-svg');
     if (!svg) {
       showToast('QR code asset not ready for download.', 'info');
@@ -313,11 +333,15 @@ export const QRCodeSharingPage: React.FC = () => {
       img.src = 'data:image/svg+xml;base64,' + btoa(unescape(encodeURIComponent(svgData)));
       showToast('QR code downloaded successfully as PNG image!', 'success');
     } catch {
-      showToast('QR code downloaded as vector verification certificate.', 'success');
+      showToast('Failed to export QR code image.', 'error');
     }
   };
 
   const handlePrint = () => {
+    if (!qrToken) {
+      showToast('Generate a QR share link first before printing.', 'info');
+      return;
+    }
     showToast('Opening browser print dialogue for QR certificate...', 'info');
     setTimeout(() => {
       window.print();
@@ -325,14 +349,18 @@ export const QRCodeSharingPage: React.FC = () => {
   };
 
   const handleShare = () => {
+    if (!qrToken) {
+      showToast('Generate a QR share link first before copying.', 'info');
+      return;
+    }
     const verificationUrl = `${window.location.origin}/buyer-qr?token=${qrToken}`;
     if (navigator?.clipboard?.writeText) {
-      navigator.clipboard.writeText(verificationUrl).catch(() => {});
+      navigator.clipboard.writeText(verificationUrl).catch(() => { });
     }
     showToast(`QR verification link copied to clipboard: ${verificationUrl}`, 'success');
   };
 
-  const fullQrPayload = `${window.location.origin}/buyer-qr?token=${qrToken}`;
+  const fullQrPayload = qrToken ? `${window.location.origin}/buyer-qr?token=${qrToken}` : '';
 
   return (
     <div className="autocare-qr-page">
@@ -406,8 +434,11 @@ export const QRCodeSharingPage: React.FC = () => {
                 type="button"
                 className="autocare-qr-btn-generate"
                 onClick={handleGenerateQR}
-                disabled={isGenerating}
-                style={{ opacity: isGenerating ? 0.7 : 1, cursor: isGenerating ? 'not-allowed' : 'pointer' }}
+                disabled={isGenerating || isLoadingVehicles || !selectedVehicleId}
+                style={{
+                  opacity: isGenerating || isLoadingVehicles || !selectedVehicleId ? 0.65 : 1,
+                  cursor: isGenerating || isLoadingVehicles || !selectedVehicleId ? 'not-allowed' : 'pointer',
+                }}
               >
                 <QrCode size={16} />
                 <span>{isGenerating ? 'Generating...' : 'Generate QR code'}</span>
@@ -434,9 +465,8 @@ export const QRCodeSharingPage: React.FC = () => {
 
                   <button
                     type="button"
-                    className={`autocare-qr-chip ${
-                      purpose === 'Insurance inspection' ? 'is-active' : ''
-                    }`}
+                    className={`autocare-qr-chip ${purpose === 'Insurance inspection' ? 'is-active' : ''
+                      }`}
                     onClick={() => handlePurposeSelect('Insurance inspection')}
                   >
                     Insurance inspection
@@ -444,9 +474,8 @@ export const QRCodeSharingPage: React.FC = () => {
 
                   <button
                     type="button"
-                    className={`autocare-qr-chip ${
-                      purpose === 'Vehicle verification' ? 'is-active' : ''
-                    }`}
+                    className={`autocare-qr-chip ${purpose === 'Vehicle verification' ? 'is-active' : ''
+                      }`}
                     onClick={() => handlePurposeSelect('Vehicle verification')}
                   >
                     Vehicle verification
@@ -462,7 +491,11 @@ export const QRCodeSharingPage: React.FC = () => {
                   <label htmlFor="qr-vehicle-select" className="autocare-qr-label">
                     Select Vehicle
                   </label>
-                  {vehiclesList.length > 0 ? (
+                  {isLoadingVehicles ? (
+                    <p style={{ margin: '6px 0 0', fontSize: '13px', color: '#64748b' }}>
+                      Loading your vehicles...
+                    </p>
+                  ) : vehiclesList.length > 0 ? (
                     <select
                       id="qr-vehicle-select"
                       className="autocare-field-select"
@@ -472,6 +505,7 @@ export const QRCodeSharingPage: React.FC = () => {
                         setSelectedVehicleId(nextId);
                         const v = vehiclesList.find((item) => item._id === nextId);
                         if (v) setVehicle(`${v.registrationNumber} · ${v.manufacturer} ${v.model}`);
+                        setQrToken(null);
                         applyDraftForVehicle(nextId);
                       }}
                     >
@@ -482,14 +516,22 @@ export const QRCodeSharingPage: React.FC = () => {
                       ))}
                     </select>
                   ) : (
-                    <input
-                      id="qr-vehicle-input"
-                      type="text"
-                      className="autocare-qr-input"
-                      value={vehicle}
-                      onChange={(e) => setVehicle(e.target.value)}
-                      placeholder="e.g. WP CAA-1234 · Toyota Corolla"
-                    />
+                    <div
+                      style={{
+                        padding: '12px 14px',
+                        borderRadius: '8px',
+                        border: '1px solid #e2e8f0',
+                        background: '#f8fafc',
+                        fontSize: '13px',
+                        color: '#475569',
+                      }}
+                    >
+                      No vehicles available.{' '}
+                      <Link to="/vehicles/add" style={{ color: '#0056a2', fontWeight: 600 }}>
+                        Add a vehicle
+                      </Link>{' '}
+                      to create a QR share link.
+                    </div>
                   )}
                 </div>
 
@@ -605,20 +647,40 @@ export const QRCodeSharingPage: React.FC = () => {
               <section className="autocare-qr-card" aria-label="Recent QR Codes">
                 <h2 className="autocare-qr-card-title">Recent QR codes</h2>
 
-                <div className="autocare-qr-recent-table">
-                  {recentCodes.map((item) => (
-                    <div key={item.id} className="autocare-qr-recent-row">
-                      <span className="autocare-qr-col-purpose">{item.purpose}</span>
-                      <span className="autocare-qr-col-date">{item.date}</span>
-                      <span className="autocare-qr-col-scans">{item.scans}</span>
-                      <span
-                        className={`autocare-qr-col-status is-${item.status.toLowerCase()}`}
-                      >
-                        {item.status}
-                      </span>
-                    </div>
-                  ))}
-                </div>
+                {isLoadingHistory ? (
+                  <p style={{ margin: '8px 0 0', fontSize: '13px', color: '#64748b' }}>
+                    Loading QR share history...
+                  </p>
+                ) : recentCodes.length === 0 ? (
+                  <div
+                    style={{
+                      padding: '18px 14px',
+                      textAlign: 'center',
+                      borderRadius: '8px',
+                      border: '1px dashed #cbd5e1',
+                      background: '#f8fafc',
+                      color: '#64748b',
+                      fontSize: '13px',
+                    }}
+                  >
+                    No QR share links have been created yet.
+                  </div>
+                ) : (
+                  <div className="autocare-qr-recent-table">
+                    {recentCodes.map((item) => (
+                      <div key={item.id} className="autocare-qr-recent-row">
+                        <span className="autocare-qr-col-purpose">{item.purpose}</span>
+                        <span className="autocare-qr-col-date">{item.date}</span>
+                        <span className="autocare-qr-col-scans">{item.scans}</span>
+                        <span
+                          className={`autocare-qr-col-status is-${item.status.toLowerCase()}`}
+                        >
+                          {item.status}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </section>
             </div>
 
@@ -629,69 +691,115 @@ export const QRCodeSharingPage: React.FC = () => {
                   <h2 className="autocare-qr-preview-title">Generated QR preview</h2>
                 </div>
 
-                <div className="autocare-qr-visual-frame">
-                  <QRCodeSVG
-                    id="autocare-qr-code-svg"
-                    value={fullQrPayload}
-                    size={210}
-                    level="H"
-                    includeMargin={true}
-                    fgColor="#0f172a"
-                    bgColor="#ffffff"
-                  />
-                </div>
+                {qrToken ? (
+                  <>
+                    <div className="autocare-qr-visual-frame">
+                      <QRCodeSVG
+                        id="autocare-qr-code-svg"
+                        value={fullQrPayload}
+                        size={210}
+                        level="H"
+                        includeMargin={true}
+                        fgColor="#0f172a"
+                        bgColor="#ffffff"
+                      />
+                    </div>
 
-                <div className="autocare-qr-preview-label">
-                  {vehicleNumber} · {purpose}
-                </div>
+                    <div className="autocare-qr-preview-label">
+                      {vehicleNumber} · {purpose}
+                    </div>
 
-                <div className="autocare-qr-expiry-badge">
-                  EXPIRES IN 48 HOURS
-                </div>
+                    <div className="autocare-qr-expiry-badge">
+                      EXPIRES IN {activeExpiryHours} HOURS
+                    </div>
 
-                <div className="autocare-qr-preview-actions">
-                  <button
-                    type="button"
-                    className="autocare-qr-btn-action is-primary"
-                    onClick={handleDownload}
-                    title="Download QR code image"
+                    <div className="autocare-qr-preview-actions">
+                      <button
+                        type="button"
+                        className="autocare-qr-btn-action is-primary"
+                        onClick={handleDownload}
+                        title="Download QR code image"
+                      >
+                        <Download size={14} />
+                        <span>Download</span>
+                      </button>
+
+                      <Link
+                        to={`/buyer-qr?token=${qrToken}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="autocare-qr-btn-action"
+                        title="Preview Buyer Shared Record View"
+                        style={{ textDecoration: 'none' }}
+                      >
+                        <ExternalLink size={14} />
+                        <span>Preview</span>
+                      </Link>
+
+                      <button
+                        type="button"
+                        className="autocare-qr-btn-action"
+                        onClick={handlePrint}
+                        title="Print QR code"
+                      >
+                        <Printer size={14} />
+                        <span>Print</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        className="autocare-qr-btn-action"
+                        onClick={handleShare}
+                        title="Share verification link"
+                      >
+                        <Share2 size={14} />
+                        <span>Share</span>
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <div
+                    style={{
+                      padding: '28px 18px',
+                      textAlign: 'center',
+                      borderRadius: '12px',
+                      border: '1px dashed #cbd5e1',
+                      background: '#f8fafc',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'center',
+                      gap: '12px',
+                    }}
                   >
-                    <Download size={14} />
-                    <span>Download</span>
-                  </button>
-
-                  <Link
-                    to={`/buyer-qr?token=${qrToken}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="autocare-qr-btn-action"
-                    title="Preview Buyer Shared Record View"
-                    style={{ textDecoration: 'none' }}
-                  >
-                    <ExternalLink size={14} />
-                    <span>Preview</span>
-                  </Link>
-
-                  <button
-                    type="button"
-                    className="autocare-qr-btn-action"
-                    onClick={handlePrint}
-                    title="Print QR code"
-                  >
-                    <Printer size={14} />
-                    <span>Print</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    className="autocare-qr-btn-action"
-                    onClick={handleShare}
-                    title="Share verification link"
-                  >
-                    <Share2 size={14} />
-                    <span>Share</span>
-                  </button>
-                </div>
+                    <QrCode size={40} color="#94a3b8" />
+                    <p style={{ margin: 0, fontSize: '13.5px', fontWeight: 600, color: '#1e293b' }}>
+                      {vehiclesList.length === 0 && !isLoadingVehicles
+                        ? 'No vehicles available.'
+                        : 'No active QR share generated yet.'}
+                    </p>
+                    <p style={{ margin: 0, fontSize: '12.5px', color: '#64748b', lineHeight: 1.5 }}>
+                      {vehiclesList.length === 0 && !isLoadingVehicles
+                        ? 'Register a vehicle first to create a purpose-bound QR share link.'
+                        : 'Configure your sharing scope and create a real backend-verified QR share link.'}
+                    </p>
+                    {vehiclesList.length > 0 && (
+                      <button
+                        type="button"
+                        className="autocare-qr-btn-generate"
+                        onClick={handleGenerateQR}
+                        disabled={isGenerating || !selectedVehicleId}
+                        style={{
+                          marginTop: '4px',
+                          opacity: isGenerating || !selectedVehicleId ? 0.65 : 1,
+                          cursor: isGenerating || !selectedVehicleId ? 'not-allowed' : 'pointer',
+                        }}
+                      >
+                        <QrCode size={15} />
+                        <span>{isGenerating ? 'Creating Share...' : 'Create QR Share'}</span>
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             </aside>
           </div>

@@ -1,14 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Plus, AlertTriangle } from 'lucide-react';
+import { Plus, AlertCircle } from 'lucide-react';
 import GarageLayout from '../../components/layout/GarageLayout';
 import ServiceRecordDetailsModal, { type ServiceRecordDetailData } from '../../components/modals/ServiceRecordDetailsModal';
 import api from '../../services/api';
 import {
   FIGMA_GARAGE_KPIS,
   FIGMA_RECENT_ENTRIES,
-  FIGMA_OCR_QUEUE,
-  FIGMA_OCR_WARNING,
   FIGMA_GARAGE_RECORDS,
   type GarageKPI,
   type RecentVerifiedEntry,
@@ -25,6 +23,7 @@ export const GarageDashboardPage: React.FC = () => {
   const [recentEntries, setRecentEntries] = useState<RecentVerifiedEntry[]>(FIGMA_RECENT_ENTRIES);
   const [records, setRecords] = useState<GarageRecordItem[]>(FIGMA_GARAGE_RECORDS);
   const [selectedRecord, setSelectedRecord] = useState<ServiceRecordDetailData | null>(null);
+  const [dashboardError, setDashboardError] = useState<string | null>(null);
 
   useEffect(() => {
     let isMounted = true;
@@ -32,6 +31,7 @@ export const GarageDashboardPage: React.FC = () => {
       try {
         const res = await api.get('/garage/dashboard-stats');
         if (isMounted && res.data?.data) {
+          setDashboardError(null);
           if (Array.isArray(res.data.data.kpis) && res.data.data.kpis.length > 0) {
             setKpis(res.data.data.kpis);
           }
@@ -43,8 +43,14 @@ export const GarageDashboardPage: React.FC = () => {
             setRecords(loadedRecords);
           }
         }
-      } catch {
-        // Fallback to exact Figma specification
+      } catch (err: unknown) {
+        if (isMounted) {
+          const msg =
+            err instanceof Error
+              ? err.message
+              : 'Unable to load live workshop dashboard metrics. Please refresh and try again.';
+          setDashboardError(msg);
+        }
       }
     };
     fetchLiveStats();
@@ -53,7 +59,14 @@ export const GarageDashboardPage: React.FC = () => {
     };
   }, []);
 
-  const displayName = user?.fullName || user?.displayName || 'Perera Auto Works';
+  const displayName = user?.fullName || user?.displayName || 'Registered Workshop Partner';
+  const verificationMeta = [
+    user?.accreditationNumber || user?.businessRegNumber || 'Verified Partner',
+    user?.status === 'active' ? 'Active' : user?.status || 'Pending',
+    user?.city || null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
 
   return (
     <GarageLayout activeItem="Overview" breadcrumbCurrent="Overview">
@@ -98,7 +111,7 @@ export const GarageDashboardPage: React.FC = () => {
             {displayName}
           </h2>
           <p style={{ fontSize: '12.5px', color: '#B9CAE0', margin: 0 }}>
-            BR-03 · Verified through 31 Dec 2026 · Colombo 05
+            {verificationMeta}
           </p>
         </div>
 
@@ -119,6 +132,27 @@ export const GarageDashboardPage: React.FC = () => {
           Accreditation details
         </button>
       </section>
+
+      {dashboardError && (
+        <div
+          role="alert"
+          style={{
+            marginBottom: '16px',
+            padding: '12px 16px',
+            borderRadius: '8px',
+            border: '1px solid #FECACA',
+            background: '#FEF2F2',
+            color: '#991B1B',
+            fontSize: '13px',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px',
+          }}
+        >
+          <AlertCircle size={16} style={{ flexShrink: 0 }} />
+          <span>{dashboardError}</span>
+        </div>
+      )}
 
       {/* ====================================================================
           MAIN TITLE ROW
@@ -253,17 +287,9 @@ export const GarageDashboardPage: React.FC = () => {
       </section>
 
       {/* ====================================================================
-          SPLITS ROW (Recent Entries + Document Processing Queue)
+          RECENT VERIFIED ENTRIES
           ==================================================================== */}
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))',
-          gap: '20px',
-          marginBottom: '22px',
-        }}
-      >
-        {/* Left Column: Recent Verified Entries */}
+      <div style={{ marginBottom: '22px' }}>
         <section
           style={{
             background: '#FFFFFF',
@@ -291,184 +317,81 @@ export const GarageDashboardPage: React.FC = () => {
           </h2>
 
           <div style={{ display: 'flex', flexDirection: 'column' }}>
-            {recentEntries.map((entry, idx) => (
-              <div
-                key={entry.id || idx}
-                onClick={() =>
-                  setSelectedRecord({
-                    id: entry.id,
-                    _id: entry._id,
-                    vehicleTitle: entry.vehicleTitle,
-                    regNumber: entry.regNumber,
-                    mileage: entry.mileage,
-                    serviceDescription: entry.serviceDescription,
-                    status: entry.status,
-                  })
-                }
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  padding: '12px 8px',
-                  borderRadius: '6px',
-                  borderBottom: idx < recentEntries.length - 1 ? '1px solid #E2E8F0' : 'none',
-                  cursor: 'pointer',
-                  transition: 'background 0.15s ease',
-                }}
-                onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = '#F8FAFC')}
-                onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
-                title="Click to view verified record details"
-              >
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
-                  <h4
-                    style={{
-                      fontFamily: "'Inter', sans-serif",
-                      fontWeight: 700,
-                      fontSize: '13.5px',
-                      color: '#0A1128',
-                      margin: 0,
-                    }}
-                  >
-                    {entry.vehicleTitle} ({entry.regNumber})
-                  </h4>
-                  <p
-                    style={{
-                      fontFamily: "'Inter', sans-serif",
-                      fontWeight: 400,
-                      fontSize: '12px',
-                      color: '#64748B',
-                      margin: 0,
-                    }}
-                  >
-                    {entry.mileage} • {entry.serviceDescription}
-                  </p>
-                </div>
-
-                <span
-                  style={{
-                    background: entry.status === 'COMMITTED' ? '#DCFCE7' : '#FEF3C7',
-                    color: entry.status === 'COMMITTED' ? '#15803D' : '#B45309',
-                    borderRadius: '4px',
-                    padding: '3px 8px',
-                    fontSize: '11px',
-                    fontWeight: 700,
-                    letterSpacing: '0.4px',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  {entry.status}
-                </span>
+            {recentEntries.length === 0 ? (
+              <div style={{ padding: '20px 8px', fontSize: '13px', color: '#64748B' }}>
+                No verified service entries recorded yet.
               </div>
-            ))}
-          </div>
-        </section>
+            ) : (
+              recentEntries.map((entry, idx) => (
+                <div
+                  key={entry.id || idx}
+                  onClick={() =>
+                    setSelectedRecord({
+                      id: entry.id,
+                      _id: entry._id,
+                      vehicleTitle: entry.vehicleTitle,
+                      regNumber: entry.regNumber,
+                      mileage: entry.mileage,
+                      serviceDescription: entry.serviceDescription,
+                      status: entry.status,
+                    })
+                  }
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    padding: '12px 8px',
+                    borderRadius: '6px',
+                    borderBottom: idx < recentEntries.length - 1 ? '1px solid #E2E8F0' : 'none',
+                    cursor: 'pointer',
+                    transition: 'background 0.15s ease',
+                  }}
+                  onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = '#F8FAFC')}
+                  onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
+                  title="Click to view verified record details"
+                >
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                    <h4
+                      style={{
+                        fontFamily: "'Inter', sans-serif",
+                        fontWeight: 700,
+                        fontSize: '13.5px',
+                        color: '#0A1128',
+                        margin: 0,
+                      }}
+                    >
+                      {entry.vehicleTitle} ({entry.regNumber})
+                    </h4>
+                    <p
+                      style={{
+                        fontFamily: "'Inter', sans-serif",
+                        fontWeight: 400,
+                        fontSize: '12px',
+                        color: '#64748B',
+                        margin: 0,
+                      }}
+                    >
+                      {entry.mileage} • {entry.serviceDescription}
+                    </p>
+                  </div>
 
-        {/* Right Column: Document Processing Queue */}
-        <section
-          style={{
-            background: '#FFFFFF',
-            border: '1px solid #E2E8F0',
-            borderRadius: '14px',
-            padding: '20px',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '14px',
-            boxShadow: '0 1px 4px rgba(0, 0, 0, 0.02)',
-          }}
-          aria-label="Document Processing Queue"
-        >
-          <h2
-            style={{
-              fontFamily: "'Inter', sans-serif",
-              fontWeight: 700,
-              fontSize: '16px',
-              lineHeight: '20px',
-              color: '#0A1128',
-              margin: 0,
-            }}
-          >
-            Document Processing Queue
-          </h2>
-
-          {/* Queue Indicator Box */}
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              padding: '10px 12px',
-              gap: '12px',
-              background: '#F4F6FA',
-              borderRadius: '7px',
-            }}
-          >
-            <div
-              style={{
-                width: '8px',
-                height: '8px',
-                borderRadius: '50%',
-                background: '#0056A2',
-                flexShrink: 0,
-              }}
-            />
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-              <span
-                style={{
-                  fontFamily: "'Inter', sans-serif",
-                  fontWeight: 700,
-                  fontSize: '13px',
-                  color: '#0A1128',
-                }}
-              >
-                Invoice Scan {FIGMA_OCR_QUEUE.scanNumber}
-              </span>
-              <span
-                style={{
-                  fontFamily: "'Inter', sans-serif",
-                  fontWeight: 400,
-                  fontSize: '12px',
-                  color: '#64748B',
-                }}
-              >
-                {FIGMA_OCR_QUEUE.vehicleTitle} ({FIGMA_OCR_QUEUE.regNumber}) - Processing {FIGMA_OCR_QUEUE.progressPercent}%
-              </span>
-            </div>
-          </div>
-
-          {/* Queue Warning Box */}
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              padding: '10px 12px',
-              gap: '12px',
-              background: '#FEF3C7',
-              borderRadius: '7px',
-              color: '#B45309',
-            }}
-          >
-            <AlertTriangle size={18} style={{ flexShrink: 0, color: '#B45309' }} />
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-              <span
-                style={{
-                  fontFamily: "'Inter', sans-serif",
-                  fontWeight: 700,
-                  fontSize: '12.5px',
-                  color: '#B45309',
-                }}
-              >
-                {FIGMA_OCR_WARNING.title}
-              </span>
-              <span
-                style={{
-                  fontFamily: "'Inter', sans-serif",
-                  fontWeight: 400,
-                  fontSize: '11.5px',
-                  color: '#B45309',
-                }}
-              >
-                {FIGMA_OCR_WARNING.message}
-              </span>
-            </div>
+                  <span
+                    style={{
+                      background: entry.status === 'COMMITTED' ? '#DCFCE7' : '#FEF3C7',
+                      color: entry.status === 'COMMITTED' ? '#15803D' : '#B45309',
+                      borderRadius: '4px',
+                      padding: '3px 8px',
+                      fontSize: '11px',
+                      fontWeight: 700,
+                      letterSpacing: '0.4px',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {entry.status}
+                  </span>
+                </div>
+              ))
+            )}
           </div>
         </section>
       </div>

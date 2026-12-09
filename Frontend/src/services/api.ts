@@ -71,7 +71,22 @@ api.interceptors.response.use(
       message = 'The selected file is too large. Please choose a smaller file.';
     }
 
-    return Promise.reject(new Error(message));
+    const apiError = new Error(message) as Error & {
+      status?: number;
+      code?: string;
+      response?: unknown;
+    };
+    if (status !== undefined) {
+      apiError.status = status;
+    }
+    if (error.response?.data?.code) {
+      apiError.code = error.response.data.code;
+    }
+    if (error.response) {
+      apiError.response = error.response;
+    }
+
+    return Promise.reject(apiError);
   }
 );
 

@@ -104,65 +104,28 @@ export const getGarages = async (
 };
 
 /**
- * Fetch a single garage partner by ID.
- * Tries GET /api/admin/garages/:id; falls back to matching in list if singular route is not mounted.
+ * Fetch a single garage partner by ID using the mounted GET /api/admin/garages endpoint.
  */
 export const getGarageById = async (id: string): Promise<AdminGarage> => {
-  try {
-    const response = await api.get<{ success: boolean; data?: { garage: AdminGarage }; garage?: AdminGarage } | AdminGarage>(
-      `/admin/garages/${id}`
-    );
-
-    const data = response.data;
-    if (data && typeof data === 'object') {
-      if ('data' in data && data.data?.garage) {
-        return data.data.garage;
-      }
-      if ('garage' in data && data.garage) {
-        return data.garage;
-      }
-      if ('_id' in data) {
-        return data as AdminGarage;
-      }
-    }
-    throw new Error('Garage record not found in API response.');
-  } catch (err: unknown) {
-    // Graceful fallback to find within all garages
-    try {
-      const allGarages = await getGarages('all');
-      const found = allGarages.find((g) => g._id === id || g.id === id);
-      if (found) return found;
-    } catch {
-      // Ignore fallback list error and rethrow primary error
-    }
-    throw err instanceof Error ? err : new Error('Failed to retrieve garage details.');
+  const allGarages = await getGarages('all');
+  const found = allGarages.find((g) => g._id === id || g.id === id);
+  if (!found) {
+    throw new Error('Garage partner not found.');
   }
+  return found;
 };
 
 /**
- * Approve a pending garage partner.
- * Calls PATCH /api/admin/garages/:id/approve with fallback to /verify or /status.
+ * Approve a pending garage partner directly via PATCH /api/admin/garages/:id/verify.
  */
 export const approveGarage = async (id: string): Promise<GarageActionResponse> => {
-  try {
-    const response = await api.patch<GarageActionResponse>(`/admin/garages/${id}/approve`);
-    return response.data;
-  } catch {
-    try {
-      const response = await api.patch<GarageActionResponse>(`/admin/garages/${id}/verify`);
-      return response.data;
-    } catch {
-      const response = await api.patch<GarageActionResponse>(`/admin/garages/${id}/status`, {
-        status: 'active',
-      });
-      return response.data;
-    }
-  }
+  const response = await api.patch<GarageActionResponse>(`/admin/garages/${id}/verify`);
+  return response.data;
 };
 
 /**
- * Reject or suspend a garage partner with a mandatory justification reason.
- * Calls PATCH /api/admin/garages/:id/reject with fallback to /status.
+ * Reject or suspend a garage partner with a mandatory justification reason
+ * directly via PATCH /api/admin/garages/:id/status.
  */
 export const rejectGarage = async (id: string, reason: string): Promise<GarageActionResponse> => {
   const trimmedReason = reason.trim();
@@ -170,19 +133,12 @@ export const rejectGarage = async (id: string, reason: string): Promise<GarageAc
     throw new Error('A detailed reason (at least 5 characters) is required to reject or suspend a garage partner.');
   }
 
-  try {
-    const response = await api.patch<GarageActionResponse>(`/admin/garages/${id}/reject`, {
-      reason: trimmedReason,
-    });
-    return response.data;
-  } catch {
-    const response = await api.patch<GarageActionResponse>(`/admin/garages/${id}/status`, {
-      status: 'suspended',
-      reason: trimmedReason,
-      rejectionReason: trimmedReason,
-    });
-    return response.data;
-  }
+  const response = await api.patch<GarageActionResponse>(`/admin/garages/${id}/status`, {
+    status: 'suspended',
+    reason: trimmedReason,
+    rejectionReason: trimmedReason,
+  });
+  return response.data;
 };
 
 export type UserRole = 'owner' | 'garage' | 'admin';

@@ -215,6 +215,13 @@ export const RegisterPage: React.FC = () => {
         phone: formData.phone.trim(),
         password: formData.password,
         role: selectedRole,
+        ...(selectedRole === 'garage'
+          ? {
+              workshopName: formData.workshopName.trim(),
+              businessRegNumber: formData.businessRegNumber.trim(),
+              city: formData.city.trim(),
+            }
+          : {}),
       });
 
       if (selectedRole === 'owner') {

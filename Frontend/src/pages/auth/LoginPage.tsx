@@ -1,9 +1,13 @@
-import React, { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import React, { useEffect, useRef, useState } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { Shield, Eye, EyeOff, ArrowRight, AlertCircle, CheckCircle2 } from 'lucide-react';
 import AuthLayout from '../../components/auth/AuthLayout';
 import RoleSelector, { type AuthRole } from '../../components/auth/RoleSelector';
 import { useAuth } from '../../hooks/useAuth';
+import {
+  resolvePostLoginRedirect,
+  type ReturnLocationLike,
+} from '../../utils/authSession';
 
 import carBg from '../../assets/auth/vehicle_owner_bg.jpg';
 import garageBg from '../../assets/auth/garage_service_bg.jpg';
@@ -36,7 +40,20 @@ const ROLE_CONFIG: Record<
 
 export const LoginPage: React.FC = () => {
   const navigate = useNavigate();
+  const location = useLocation();
   const { login } = useAuth();
+  const redirectTimerRef = useRef<number | null>(null);
+
+  const locationState =
+    (location.state as { from?: ReturnLocationLike | string } | null) || null;
+
+  useEffect(() => {
+    return () => {
+      if (redirectTimerRef.current !== null) {
+        window.clearTimeout(redirectTimerRef.current);
+      }
+    };
+  }, []);
 
   const [selectedRole, setSelectedRole] = useState<AuthRole>('owner');
   const [email, setEmail] = useState<string>('');
@@ -96,23 +113,18 @@ export const LoginPage: React.FC = () => {
 
       setApiSuccess(response.message || 'Authentication successful!');
 
-      // Smooth brief transition to authenticated workspace
-      setTimeout(() => {
+      // Smooth brief transition to validated role-safe return destination (or default workspace)
+      redirectTimerRef.current = window.setTimeout(() => {
         const authenticatedUser = response.data?.user;
         const resolvedRole = authenticatedUser?.role || selectedRole;
         const resolvedStatus = authenticatedUser?.status;
 
-        if (resolvedRole === 'admin') {
-          navigate('/admin/dashboard');
-        } else if (resolvedRole === 'garage') {
-          if (resolvedStatus === 'pending') {
-            navigate('/garage/verification-pending');
-          } else {
-            navigate('/garage/dashboard');
-          }
-        } else {
-          navigate('/vehicles');
-        }
+        const targetRoute = resolvePostLoginRedirect(
+          locationState?.from,
+          resolvedRole,
+          resolvedStatus
+        );
+        navigate(targetRoute, { replace: true });
       }, 700);
     } catch (err: unknown) {
       const errorMessage =

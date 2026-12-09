@@ -131,15 +131,13 @@ const mapBackendDocument = (doc: BackendVehicleDocument): VehicleDocument => {
   const statusTag = isSoon ? 'SOON' : 'PDF';
   const ledgerHash = `0x${doc._id.slice(0, 8)}...${doc._id.slice(-4)}`;
 
-  let issuingAuthority = 'Certified Issuer / DMT Sri Lanka';
+  let issuingAuthority = 'Not provided';
   if (doc.description) {
     issuingAuthority = doc.description;
   } else if (doc.source === 'verified_garage') {
-    issuingAuthority = 'Apex Tech Service Center (Authorized Workshop)';
-  } else if (category === 'Insurance') {
-    issuingAuthority = 'Ceylinco General Insurance PLC';
+    issuingAuthority = 'Verified Workshop Partner';
   } else if (category === 'Registration') {
-    issuingAuthority = 'Department of Motor Traffic (DMT), Sri Lanka';
+    issuingAuthority = 'Department of Motor Traffic (DMT)';
   }
 
   let formattedVerificationDate = 'Just now';

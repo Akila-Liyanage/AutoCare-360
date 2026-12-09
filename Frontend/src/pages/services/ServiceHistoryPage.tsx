@@ -15,9 +15,13 @@ import {
   RotateCw,
   ArrowLeft,
   Download,
+  QrCode,
 } from 'lucide-react';
 import Navbar from '../../components/layout/Navbar';
 import Footer from '../../components/layout/Footer';
+import ScanServiceQrModal, {
+  type ServiceImportSuccessPayload,
+} from '../../components/modals/ScanServiceQrModal';
 import {
   type ServiceRecordItem,
   type ServicePartWorkItem
@@ -31,7 +35,12 @@ import {
   getMyVehicles,
   type Vehicle
 } from '../../services/vehicleService';
-import { resolveImageUrl } from '../../utils/imageUrl';
+import {
+  fetchAuthenticatedAttachmentBlob,
+  formatAttachmentError,
+  openOrDownloadAuthenticatedAttachment,
+  revokeAttachmentObjectUrl,
+} from '../../utils/authenticatedAttachment';
 import '../../styles/services.css';
 import '../../styles/vehicle.css';
 
@@ -90,7 +99,8 @@ const mapBackendRecordToItem = (record: BackendServiceRecord): ServiceRecordItem
     // Keep raw string fallback
   }
 
-  const invoiceNumber = `INV-${record._id.slice(-6).toUpperCase()}`;
+  const invoiceNumber =
+    record.invoiceNumber?.trim() || `INV-${record._id.slice(-6).toUpperCase()}`;
   const totalCost = record.totalCost ?? (record.labourCost || 0) + (record.partsCost || 0);
 
   return {
@@ -112,6 +122,9 @@ const mapBackendRecordToItem = (record: BackendServiceRecord): ServiceRecordItem
     },
     workPerformed: workItems,
     invoiceUrl: record.invoiceUrl?.trim() || undefined,
+    serviceImages: Array.isArray(record.serviceImages)
+      ? record.serviceImages.map((u) => u.trim()).filter(Boolean)
+      : [],
     invoice: {
       number: invoiceNumber,
       paymentMethod: isVerified ? 'Electronic Settlement' : 'Owner Maintenance Routine',
@@ -139,6 +152,14 @@ export const ServiceHistoryPage: React.FC = () => {
   const [records, setRecords] = useState<ServiceRecordItem[]>([]);
   const [selectedRecordId, setSelectedRecordId] = useState<string>('');
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [invoiceDownloading, setInvoiceDownloading] = useState<boolean>(false);
+  const [attachmentErrorState, setAttachmentErrorState] = useState<{
+    recordId: string;
+    message: string;
+  } | null>(null);
+  const [photoEntries, setPhotoEntries] = useState<
+    Record<string, { objectUrl: string | null; error: string | null }>
+  >({});
 
   // Async data & vehicle states
   const [myVehiclesList, setMyVehiclesList] = useState<Vehicle[]>([]);
@@ -148,6 +169,9 @@ export const ServiceHistoryPage: React.FC = () => {
 
   // Add Service Record Modal form state
   const [isAddModalOpen, setIsAddModalOpen] = useState<boolean>(false);
+  // Owner Scan Service QR Modal state (raw token kept strictly in component memory)
+  const [isScanQrModalOpen, setIsScanQrModalOpen] = useState<boolean>(false);
+  const [pendingQrImportToken, setPendingQrImportToken] = useState<string | null>(null);
   const [formServiceDate, setFormServiceDate] = useState<string>(
     new Date().toISOString().split('T')[0]
   );
@@ -216,6 +240,74 @@ export const ServiceHistoryPage: React.FC = () => {
     setApiError(null);
     fetchRecords(found);
   };
+
+  /**
+   * Refresh Owner Service History immediately after verified QR import confirmation.
+   * Switches active vehicle ONLY after successful import when the bill belongs to another owned vehicle.
+   */
+  const handleQrImportSuccess = useCallback(
+    async (result: ServiceImportSuccessPayload) => {
+      try {
+        let vehiclesPool = myVehiclesList;
+        let targetVehicle = vehiclesPool.find((v) => v._id === result.vehicleId) || null;
+
+        if (!targetVehicle) {
+          vehiclesPool = await getMyVehicles();
+          setMyVehiclesList(vehiclesPool);
+          targetVehicle = vehiclesPool.find((v) => v._id === result.vehicleId) || currentVehicle;
+        }
+
+        if (!targetVehicle) return;
+
+        if (!currentVehicle || currentVehicle._id !== targetVehicle._id) {
+          setCurrentVehicle(targetVehicle);
+          setSearchParams({ vehicleId: targetVehicle._id }, { replace: true });
+        }
+
+        setApiError(null);
+        const backendRecords = await getVehicleServiceRecords(targetVehicle._id);
+        const mapped = backendRecords.map(mapBackendRecordToItem);
+        setRecords(mapped);
+
+        if (activeTab === 'self-reported') {
+          setActiveTab('all');
+        }
+
+        const importedId = result.serviceRecord?._id;
+        if (importedId && mapped.some((item) => item.id === importedId)) {
+          setSelectedRecordId(importedId);
+        } else if (mapped.length > 0) {
+          setSelectedRecordId(mapped[0].id);
+        }
+
+        setToastMessage(
+          result.alreadyLinked
+            ? `Verified service already linked for ${result.vehicleRegistration}.`
+            : `Verified garage service added for ${result.vehicleRegistration}.`
+        );
+      } catch {
+        // Non-fatal: modal still shows confirmed success and user can press refresh
+      }
+    },
+    [activeTab, currentVehicle, myVehiclesList, setSearchParams]
+  );
+
+  /**
+   * Refresh Service History if another tab/device already imported this QR (HTTP 409).
+   */
+  const handleAlreadyImportedRefresh = useCallback(
+    async (vehicleId?: string) => {
+      const targetVehicle =
+        (vehicleId ? myVehiclesList.find((v) => v._id === vehicleId) : null) || currentVehicle;
+      if (!targetVehicle) return;
+      try {
+        await fetchRecords(targetVehicle);
+      } catch {
+        // Non-fatal refresh
+      }
+    },
+    [currentVehicle, fetchRecords, myVehiclesList]
+  );
 
   /**
    * Manual refresh handler triggered by user action
@@ -421,6 +513,24 @@ export const ServiceHistoryPage: React.FC = () => {
     };
   }, [locationState.openAddModal, locationState.vehicle, locationState.vehicleId, searchParams]);
 
+  // Capture deep-linked /service-history?importToken=<token>, auto-open Scan Service QR modal,
+  // and immediately remove raw token from visible browser URL via replace navigation
+  useEffect(() => {
+    const rawImportToken = searchParams.get('importToken');
+    if (!rawImportToken) return;
+
+    const timer = window.setTimeout(() => {
+      setPendingQrImportToken(rawImportToken);
+      setIsScanQrModalOpen(true);
+
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.delete('importToken');
+      setSearchParams(nextParams, { replace: true });
+    }, 0);
+
+    return () => window.clearTimeout(timer);
+  }, [searchParams, setSearchParams]);
+
   // Tab counts
   const allCount = records.length;
   const verifiedCount = useMemo(
@@ -524,6 +634,7 @@ export const ServiceHistoryPage: React.FC = () => {
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
+      window.setTimeout(() => URL.revokeObjectURL(url), 5000);
 
       showToast(`Exported ${records.length} service records for ${reg} to CSV successfully!`);
     } catch {
@@ -531,24 +642,93 @@ export const ServiceHistoryPage: React.FC = () => {
     }
   };
 
-  // Download / View Real Verified Invoice File
-  const handleDownloadInvoice = (rec: ServiceRecordItem) => {
-    const resolvedUrl = resolveImageUrl(rec.invoiceUrl);
-    if (!resolvedUrl) {
-      showToast('No invoice file is attached to this service record.');
+  // Load authenticated Blob object URLs for private service photos of the active record
+  const selectedRecordPhotosKey = (selectedRecord?.serviceImages || []).join('|');
+  const activeRecordId = selectedRecord?.id || '';
+  useEffect(() => {
+    const images = selectedRecord?.serviceImages || [];
+    if (!selectedRecord || images.length === 0) {
       return;
     }
 
-    const link = document.createElement('a');
-    link.href = resolvedUrl;
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
-    link.download = rec.invoice?.fileName || 'Verified_Invoice.pdf';
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    let cancelled = false;
+    const controller = new AbortController();
+    const createdUrls: string[] = [];
 
-    showToast(`Downloading verified invoice: ${rec.invoice.fileName}`);
+    images.forEach((imgUrl, idx) => {
+      const entryKey = `${activeRecordId}::${idx}::${imgUrl}`;
+      fetchAuthenticatedAttachmentBlob(imgUrl, controller.signal)
+        .then((res) => {
+          if (cancelled) {
+            if (res.isBlobUrl) {
+              revokeAttachmentObjectUrl(res.objectUrl);
+            }
+            return;
+          }
+          if (res.isBlobUrl) {
+            createdUrls.push(res.objectUrl);
+          }
+          setPhotoEntries((prev) => ({
+            ...prev,
+            [entryKey]: { objectUrl: res.objectUrl, error: null },
+          }));
+        })
+        .catch((err: unknown) => {
+          if (cancelled) return;
+          const message = formatAttachmentError(err);
+          setPhotoEntries((prev) => ({
+            ...prev,
+            [entryKey]: { objectUrl: null, error: message },
+          }));
+        });
+    });
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+      createdUrls.forEach((u) => {
+        URL.revokeObjectURL(u);
+      });
+    };
+  }, [selectedRecord, activeRecordId, selectedRecordPhotosKey]);
+
+  const loadedServicePhotos = (selectedRecord?.serviceImages || []).map((imgUrl, idx) => {
+    const entryKey = `${activeRecordId}::${idx}::${imgUrl}`;
+    const entry = photoEntries[entryKey];
+    if (!entry) {
+      return { sourceUrl: imgUrl, objectUrl: null, loading: true, error: null };
+    }
+    return { sourceUrl: imgUrl, objectUrl: entry.objectUrl, loading: false, error: entry.error };
+  });
+
+  const attachmentError =
+    attachmentErrorState && attachmentErrorState.recordId === activeRecordId
+      ? attachmentErrorState.message
+      : null;
+
+  // Download / View Real Verified Invoice File via Authenticated Blob Fetch
+  const handleDownloadInvoice = async (rec: ServiceRecordItem) => {
+    if (!rec.invoiceUrl) {
+      showToast('No invoice file is attached to this service record.');
+      return;
+    }
+    if (invoiceDownloading) return;
+
+    setInvoiceDownloading(true);
+    setAttachmentErrorState(null);
+    try {
+      await openOrDownloadAuthenticatedAttachment(rec.invoiceUrl, {
+        fileName: rec.invoice?.fileName || 'Verified_Invoice.pdf',
+        mode: 'open',
+      });
+      showToast(`Opened verified invoice: ${rec.invoice.fileName}`);
+    } catch (err: unknown) {
+      const msg = formatAttachmentError(err);
+      setAttachmentErrorState({ recordId: rec.id, message: msg });
+      showToast(msg);
+    } finally {
+      setInvoiceDownloading(false);
+    }
   };
 
   return (
@@ -709,7 +889,35 @@ export const ServiceHistoryPage: React.FC = () => {
               </button>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+              {/* Scan Service QR Button */}
+              <button
+                type="button"
+                className="autocare-btn-scan-qr"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  background: '#EFF6FF',
+                  border: '1px solid #0056A2',
+                  borderRadius: '8px',
+                  padding: '9px 16px',
+                  fontWeight: 700,
+                  fontSize: '13.5px',
+                  color: '#0056A2',
+                  cursor: 'pointer',
+                  transition: 'all 0.2s ease',
+                }}
+                onClick={() => {
+                  setPendingQrImportToken(null);
+                  setIsScanQrModalOpen(true);
+                }}
+                title="Scan a verified garage bill QR to preview service details"
+              >
+                <QrCode size={16} />
+                <span>Scan Service QR</span>
+              </button>
+
               {/* Export Service History CSV Button */}
               <button
                 type="button"
@@ -998,9 +1206,9 @@ export const ServiceHistoryPage: React.FC = () => {
                         type="button"
                         className="autocare-invoice-card"
                         onClick={() => handleDownloadInvoice(selectedRecord)}
-                        disabled={!selectedRecord.invoiceUrl}
+                        disabled={!selectedRecord.invoiceUrl || invoiceDownloading}
                         style={
-                          !selectedRecord.invoiceUrl
+                          !selectedRecord.invoiceUrl || invoiceDownloading
                             ? { opacity: 0.65, cursor: 'not-allowed' }
                             : undefined
                         }
@@ -1011,7 +1219,9 @@ export const ServiceHistoryPage: React.FC = () => {
                         }
                       >
                         <div className="autocare-invoice-icon-box" aria-hidden="true">
-                          {selectedRecord.isVerified ? (
+                          {invoiceDownloading ? (
+                            <Loader2 size={20} className="animate-spin" />
+                          ) : selectedRecord.isVerified ? (
                             <ShieldCheck size={20} />
                           ) : (
                             <FileText size={20} />
@@ -1019,7 +1229,7 @@ export const ServiceHistoryPage: React.FC = () => {
                         </div>
                         <div className="autocare-invoice-info">
                           <span className="autocare-invoice-name">
-                            {selectedRecord.invoice.fileName}
+                            {invoiceDownloading ? 'Loading invoice...' : selectedRecord.invoice.fileName}
                           </span>
                           <span className="autocare-invoice-sub">
                             {selectedRecord.invoice.fileType} ({selectedRecord.invoice.fileSize})
@@ -1027,6 +1237,110 @@ export const ServiceHistoryPage: React.FC = () => {
                         </div>
                       </button>
                     </div>
+
+                    {attachmentError && (
+                      <div
+                        role="alert"
+                        style={{
+                          marginTop: '12px',
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '8px',
+                          padding: '10px 12px',
+                          borderRadius: '8px',
+                          border: '1px solid #fecaca',
+                          background: '#fef2f2',
+                          color: '#991b1b',
+                          fontSize: '12.5px',
+                        }}
+                      >
+                        <AlertCircle size={15} style={{ flexShrink: 0 }} />
+                        <span>{attachmentError}</span>
+                      </div>
+                    )}
+
+                    {loadedServicePhotos.length > 0 && (
+                      <div style={{ marginTop: '16px' }}>
+                        <h5 className="autocare-section-eyebrow" style={{ marginBottom: '10px' }}>
+                          SERVICE PHOTOS
+                        </h5>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
+                          {loadedServicePhotos.map((photo, idx) =>
+                            photo.loading ? (
+                              <div
+                                key={idx}
+                                style={{
+                                  width: '76px',
+                                  height: '76px',
+                                  borderRadius: '8px',
+                                  border: '1px solid #cbd5e1',
+                                  background: '#f8fafc',
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  color: '#64748b',
+                                }}
+                                aria-label={`Loading service photo ${idx + 1}`}
+                              >
+                                <Loader2 size={16} className="animate-spin" />
+                              </div>
+                            ) : photo.error || !photo.objectUrl ? (
+                              <div
+                                key={idx}
+                                role="alert"
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '6px',
+                                  padding: '8px 10px',
+                                  borderRadius: '8px',
+                                  border: '1px solid #fecaca',
+                                  background: '#fef2f2',
+                                  color: '#991b1b',
+                                  fontSize: '12px',
+                                }}
+                              >
+                                <AlertCircle size={14} style={{ flexShrink: 0 }} />
+                                <span>Photo {idx + 1}: {photo.error || 'Attachment unavailable.'}</span>
+                              </div>
+                            ) : (
+                              <button
+                                key={idx}
+                                type="button"
+                                onClick={() => {
+                                  const opened = window.open(photo.objectUrl!, '_blank', 'noopener,noreferrer');
+                                  if (!opened) {
+                                    const link = document.createElement('a');
+                                    link.href = photo.objectUrl!;
+                                    link.download = `service-photo-${idx + 1}`;
+                                    document.body.appendChild(link);
+                                    link.click();
+                                    document.body.removeChild(link);
+                                  }
+                                }}
+                                style={{
+                                  width: '76px',
+                                  height: '76px',
+                                  borderRadius: '8px',
+                                  border: '1px solid #cbd5e1',
+                                  overflow: 'hidden',
+                                  padding: 0,
+                                  background: '#f1f5f9',
+                                  cursor: 'pointer',
+                                }}
+                                title="Click to view full service photo"
+                              >
+                                <img
+                                  src={photo.objectUrl}
+                                  alt={`Service photo ${idx + 1}`}
+                                  style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                                />
+                              </button>
+                            )
+                          )}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </>
               ) : (
@@ -1336,6 +1650,25 @@ export const ServiceHistoryPage: React.FC = () => {
           </div>
         </div>
       )}
+
+      <ScanServiceQrModal
+        isOpen={isScanQrModalOpen}
+        initialToken={pendingQrImportToken}
+        currentVehicle={
+          currentVehicle
+            ? {
+                _id: currentVehicle._id,
+                registrationNumber: currentVehicle.registrationNumber,
+              }
+            : null
+        }
+        onImportSuccess={handleQrImportSuccess}
+        onAlreadyImportedRefresh={handleAlreadyImportedRefresh}
+        onClose={() => {
+          setIsScanQrModalOpen(false);
+          setPendingQrImportToken(null);
+        }}
+      />
 
       {/* Interactive Toast Notification Banner */}
       {toastMessage && (

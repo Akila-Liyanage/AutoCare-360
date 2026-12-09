@@ -44,11 +44,11 @@ interface ToastState {
 }
 
 const DEFAULT_SECURE_LINK_DRAFT_FIELDS = {
-  startDate: '21 Sep 2026 · Now',
-  expiresDate: '24 Sep 2026 · 6:00 PM',
+  startDate: 'Now',
+  expiresDate: 'In 72 hours',
   permissionLevel: 'selected' as ShareLinkPermissionLevel,
   selectedSections: ['services', 'documents'] as ShareAllowedSection[],
-  selectedRecords: '21 Sep service · 15 May service · emissions report',
+  selectedRecords: '',
   passcode: 'Required · 6 digits',
   downloads: 'Disabled',
   watermark: 'Recipient email',
@@ -63,13 +63,13 @@ export const SecureLinkSharingPage: React.FC = () => {
   // Vehicles state
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [selectedVehicleId, setSelectedVehicleId] = useState<string>('');
-  const [vehicle, setVehicle] = useState('WP ABC-1234 · Toyota Aqua');
+  const [vehicle, setVehicle] = useState('');
 
-  // Form Fields State matching Figma
-  const [recipient, setRecipient] = useState('N. Fernando · Ceylinco Insurance');
-  const [email, setEmail] = useState('inspection@ceylinco.lk');
-  const [startDate, setStartDate] = useState('21 Sep 2026 · Now');
-  const [expiresDate, setExpiresDate] = useState('24 Sep 2026 · 6:00 PM');
+  // Form Fields State
+  const [recipient, setRecipient] = useState('');
+  const [email, setEmail] = useState('');
+  const [startDate, setStartDate] = useState(DEFAULT_SECURE_LINK_DRAFT_FIELDS.startDate);
+  const [expiresDate, setExpiresDate] = useState(DEFAULT_SECURE_LINK_DRAFT_FIELDS.expiresDate);
 
   const [permissionLevel, setPermissionLevel] = useState<ShareLinkPermissionLevel>('selected');
   const [selectedSections, setSelectedSections] = useState<ShareAllowedSection[]>([
@@ -78,7 +78,7 @@ export const SecureLinkSharingPage: React.FC = () => {
   ]);
 
   const [selectedRecords, setSelectedRecords] = useState(
-    '21 Sep service · 15 May service · emissions report'
+    DEFAULT_SECURE_LINK_DRAFT_FIELDS.selectedRecords
   );
 
   const [passcode, setPasscode] = useState('Required · 6 digits');
@@ -91,11 +91,9 @@ export const SecureLinkSharingPage: React.FC = () => {
 
   // Raw token handling: Backend returns rawToken only ONCE on creation.
   // We keep it in ephemeral React component state only (NEVER persisted in localStorage).
+  const [ephemeralLinkId, setEphemeralLinkId] = useState<string | null>(null);
   const [ephemeralRawToken, setEphemeralRawToken] = useState<string | null>(null);
   const [ephemeralShareUrl, setEphemeralShareUrl] = useState<string | null>(null);
-
-  // Fallback slug for initial mock preview before link generation
-  const [fallbackSlug] = useState('AC9-K7Q-26');
 
   // Async & Error States
   const [loadingVehicles, setLoadingVehicles] = useState<boolean>(true);
@@ -301,6 +299,7 @@ export const SecureLinkSharingPage: React.FC = () => {
 
       // Raw token handling: build share URL once using rawToken from creation response
       const generatedShareUrl = `${window.location.origin}/shared/vehicle/${result.rawToken}`;
+      setEphemeralLinkId(result.shareLink._id);
       setEphemeralRawToken(result.rawToken);
       setEphemeralShareUrl(generatedShareUrl);
       setSelectedShareLink(result.shareLink);
@@ -325,21 +324,28 @@ export const SecureLinkSharingPage: React.FC = () => {
     }
   };
 
-  // Copy-link interaction with one-time URL or link slug
+  const activeEphemeralUrl =
+    ephemeralShareUrl &&
+    ephemeralRawToken &&
+    (!selectedShareLink || selectedShareLink._id === ephemeralLinkId)
+      ? ephemeralShareUrl
+      : null;
+  const activeEphemeralToken = activeEphemeralUrl ? ephemeralRawToken : null;
+
+  // Copy-link interaction: ONLY copies a valid one-time share URL (NEVER Mongo _id or fabricated slug)
   const handleCopyLink = () => {
-    let urlToCopy = ephemeralShareUrl;
-    if (!urlToCopy) {
-      if (selectedShareLink) {
-        urlToCopy = `${window.location.origin}/shared/vehicle/${selectedShareLink._id}`;
-      } else {
-        urlToCopy = `https://autocare.lk/s/${fallbackSlug}`;
-      }
+    if (!activeEphemeralUrl) {
+      showToast(
+        'For security, the original share link is only shown when created. Create a new link to share.',
+        'info'
+      );
+      return;
     }
 
     if (navigator?.clipboard?.writeText) {
-      navigator.clipboard.writeText(urlToCopy).catch(() => {});
+      navigator.clipboard.writeText(activeEphemeralUrl).catch(() => {});
     }
-    showToast(`Secure link copied: ${urlToCopy}`, 'success');
+    showToast('Secure share link copied to clipboard.', 'success');
   };
 
   // Revoke active share link: PATCH /api/share-links/:id/revoke
@@ -391,6 +397,7 @@ export const SecureLinkSharingPage: React.FC = () => {
       setShareLinks((prev) => prev.filter((l) => l._id !== targetId));
       if (selectedShareLink?._id === targetId) {
         setSelectedShareLink(null);
+        setEphemeralLinkId(null);
         setEphemeralRawToken(null);
         setEphemeralShareUrl(null);
       }
@@ -545,7 +552,7 @@ export const SecureLinkSharingPage: React.FC = () => {
                       className="autocare-sharing-input"
                       value={recipient}
                       onChange={(e) => setRecipient(e.target.value)}
-                      placeholder="e.g. N. Fernando · Ceylinco Insurance"
+                      placeholder="Enter recipient or organization name"
                     />
                   </div>
 
@@ -559,7 +566,7 @@ export const SecureLinkSharingPage: React.FC = () => {
                       className="autocare-sharing-input"
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
-                      placeholder="e.g. inspection@ceylinco.lk"
+                      placeholder="recipient@example.com"
                     />
                   </div>
                 </div>
@@ -580,7 +587,7 @@ export const SecureLinkSharingPage: React.FC = () => {
                       className="autocare-sharing-input"
                       value={startDate}
                       onChange={(e) => setStartDate(e.target.value)}
-                      placeholder="e.g. 21 Sep 2026 · Now"
+                      placeholder="Start date"
                     />
                   </div>
 
@@ -594,7 +601,7 @@ export const SecureLinkSharingPage: React.FC = () => {
                       className="autocare-sharing-input"
                       value={expiresDate}
                       onChange={(e) => setExpiresDate(e.target.value)}
-                      placeholder="e.g. 24 Sep 2026 · 6:00 PM"
+                      placeholder="Expiration date"
                     />
                   </div>
                 </div>
@@ -693,7 +700,7 @@ export const SecureLinkSharingPage: React.FC = () => {
                       className="autocare-sharing-input"
                       value={loadingVehicles ? 'Loading owner vehicles...' : vehicle}
                       onChange={(e) => setVehicle(e.target.value)}
-                      placeholder="e.g. WP ABC-1234 · Toyota Aqua"
+                      placeholder="Enter vehicle registration and model"
                       disabled={loadingVehicles}
                     />
                   )}
@@ -795,13 +802,13 @@ export const SecureLinkSharingPage: React.FC = () => {
                   {vehicle.includes('·') ? vehicle.split('·')[1].trim() : vehicle} verified history
                 </div>
 
-                {/* Real Link Box: displays ephemeral rawToken share URL when freshly created, or masked slug */}
+                {/* Real Link Box: displays ephemeral rawToken share URL ONLY when freshly created */}
                 <div className="autocare-sharing-link-box" title="One-time secure URL generated with crypto token">
                   <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {ephemeralShareUrl ||
+                    {activeEphemeralUrl ||
                       (selectedShareLink
-                        ? `autocare.lk/s/${selectedShareLink._id.slice(-8).toUpperCase()}`
-                        : `autocare.lk/s/${fallbackSlug}`)}
+                        ? 'For security, the original share link is only shown when created.'
+                        : 'Create a secure link to generate a one-time share URL.')}
                   </span>
                 </div>
 
@@ -822,39 +829,61 @@ export const SecureLinkSharingPage: React.FC = () => {
                     type="button"
                     className="autocare-sharing-btn-copy"
                     onClick={handleCopyLink}
-                    disabled={!isLinkActive}
-                    style={{ opacity: isLinkActive ? 1 : 0.6 }}
+                    disabled={!isLinkActive || !activeEphemeralUrl}
+                    style={{ opacity: isLinkActive && activeEphemeralUrl ? 1 : 0.6 }}
+                    title={
+                      activeEphemeralUrl
+                        ? 'Copy secure share URL'
+                        : 'For security, the original share link is only shown when created.'
+                    }
                   >
                     <Copy size={14} />
                     <span>Copy link</span>
                   </button>
 
-                  <Link
-                    to={
-                      ephemeralRawToken
-                        ? `/shared/vehicle/${ephemeralRawToken}`
-                        : selectedShareLink
-                        ? `/shared/vehicle/${selectedShareLink._id}`
-                        : `/shared/vehicle/${fallbackSlug}`
-                    }
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="autocare-sharing-btn-copy"
-                    style={{
-                      textDecoration: 'none',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      gap: '6px',
-                      background: '#ffffff',
-                      color: '#0b2545',
-                      border: '1px solid #cbd5e1',
-                    }}
-                    title="Preview Buyer / Public Shared Record View"
-                  >
-                    <ExternalLink size={14} />
-                    <span>Preview</span>
-                  </Link>
+                  {activeEphemeralToken && isLinkActive ? (
+                    <Link
+                      to={`/shared/vehicle/${activeEphemeralToken}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="autocare-sharing-btn-copy"
+                      style={{
+                        textDecoration: 'none',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: '6px',
+                        background: '#ffffff',
+                        color: '#0b2545',
+                        border: '1px solid #cbd5e1',
+                      }}
+                      title="Preview Buyer / Public Shared Record View"
+                    >
+                      <ExternalLink size={14} />
+                      <span>Preview</span>
+                    </Link>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled
+                      className="autocare-sharing-btn-copy"
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: '6px',
+                        background: '#f8fafc',
+                        color: '#94a3b8',
+                        border: '1px solid #e2e8f0',
+                        opacity: 0.7,
+                        cursor: 'not-allowed',
+                      }}
+                      title="For security, preview is only available for newly created active links."
+                    >
+                      <ExternalLink size={14} />
+                      <span>Preview</span>
+                    </button>
+                  )}
 
                   {isLinkActive ? (
                     <button

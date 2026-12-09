@@ -16,22 +16,6 @@ export interface RecentVerifiedEntry {
   status: 'COMMITTED' | 'PENDING SMS CODE';
 }
 
-export interface OCRQueueItem {
-  id: string;
-  scanNumber: string;
-  vehicleTitle: string;
-  regNumber: string;
-  progressPercent: number;
-  status?: string;
-  estimatedTimeRemaining?: string;
-}
-
-export interface OCRWarningItem {
-  id: string;
-  title: string;
-  message: string;
-}
-
 export interface GarageRecordItem {
   id: string;
   _id?: string;
@@ -83,21 +67,5 @@ export const FIGMA_GARAGE_KPIS: GarageKPI[] = [
 ];
 
 export const FIGMA_RECENT_ENTRIES: RecentVerifiedEntry[] = [];
-
-export const FIGMA_OCR_QUEUE: OCRQueueItem = {
-  id: 'ocr-0492',
-  scanNumber: '#0492',
-  vehicleTitle: 'Toyota Prius',
-  regNumber: 'WP CAR-8282',
-  progressPercent: 88,
-  status: 'In Progress (88%)',
-  estimatedTimeRemaining: '12 seconds',
-};
-
-export const FIGMA_OCR_WARNING: OCRWarningItem = {
-  id: 'warn-1',
-  title: 'Document Validation Warning',
-  message: 'Manual check required for odometer match.',
-};
 
 export const FIGMA_GARAGE_RECORDS: GarageRecordItem[] = [];

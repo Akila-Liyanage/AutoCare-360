@@ -2,7 +2,6 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Lock,
-  Check,
   Upload,
   Plus,
   AlertCircle,
@@ -48,7 +47,7 @@ export const AddMaintenanceRecordPage: React.FC = () => {
   const urlReg = searchParams.get('regNumber') || '';
   const urlVehicleId = searchParams.get('vehicleId') || '';
 
-  const [regNumber, setRegNumber] = useState<string>(urlReg || 'WP CAB-7890');
+  const [regNumber, setRegNumber] = useState<string>(urlReg || '');
   const [foundVehicle, setFoundVehicle] = useState<LookedUpVehicle | null>(null);
   const [lookupLoading, setLookupLoading] = useState<boolean>(false);
   const [lookupNotice, setLookupNotice] = useState<string>('');
@@ -59,24 +58,18 @@ export const AddMaintenanceRecordPage: React.FC = () => {
   const [serviceDate, setServiceDate] = useState<string>(
     new Date().toISOString().split('T')[0]
   );
-  const [mileage, setMileage] = useState<string>('45600');
+  const [mileage, setMileage] = useState<string>('');
   const [serviceCategory, setServiceCategory] = useState<string>(
-    'Comprehensive Routine Service & Inspection'
+    'Routine Maintenance'
   );
   const [garageStation, setGarageStation] = useState<string>(
-    user?.displayName || user?.fullName || 'Verified Workshop Partner'
+    user?.displayName || user?.fullName || ''
   );
-  const [technician, setTechnician] = useState<string>(
-    user?.displayName ? `${user.displayName} Lead Tech` : 'Certified Master Technician'
-  );
-  const [workPerformed, setWorkPerformed] = useState<string>(
-    'Full synthetic engine oil renewal, brake caliper skimming, transmission fluid inspection, 40-point vehicle safety check.'
-  );
-  const [partsReplaced, setPartsReplaced] = useState<string>(
-    'Engine Oil 0W-20 (4.2L), OEM Oil Filter, Front Ceramic Brake Pads.'
-  );
-  const [partsCost, setPartsCost] = useState<string>('12500');
-  const [labourCost, setLabourCost] = useState<string>('6000');
+  const [technician, setTechnician] = useState<string>('');
+  const [workPerformed, setWorkPerformed] = useState<string>('');
+  const [partsReplaced, setPartsReplaced] = useState<string>('');
+  const [partsCost, setPartsCost] = useState<string>('');
+  const [labourCost, setLabourCost] = useState<string>('');
   const [consentApproved, setConsentApproved] = useState<boolean>(true);
 
   const [loading, setLoading] = useState<boolean>(false);
@@ -123,31 +116,12 @@ export const AddMaintenanceRecordPage: React.FC = () => {
     });
   };
 
-  // AI Invoice Scanner (OCR) State & Handlers
-  const [ocrInvoiceFile, setOcrInvoiceFile] = useState<File | null>(null);
-  const [ocrInvoiceFileName, setOcrInvoiceFileName] = useState<string>('INVOICE_COPY_045812.PDF');
-  const [ocrStatus, setOcrStatus] = useState<string>('File uploaded');
-  const [ocrScanning, setOcrScanning] = useState<boolean>(false);
-  const [ocrConfidence, setOcrConfidence] = useState<number>(98.4);
-  const [ocrExtractedOdo, setOcrExtractedOdo] = useState<string>('85,240 km');
-  const [ocrExtractedCost, setOcrExtractedCost] = useState<string>('LKR 18,500');
-  const ocrInputRef = React.useRef<HTMLInputElement | null>(null);
+  // Service Document Attachment State & Handlers (uploaded via /services/upload)
+  const [invoiceAttachment, setInvoiceAttachment] = useState<File | null>(null);
+  const invoiceInputRef = React.useRef<HTMLInputElement | null>(null);
 
-  const handleOcrFileSelect = (file: File) => {
-    setOcrInvoiceFile(file);
-    setOcrInvoiceFileName(file.name);
-    setOcrScanning(true);
-    setOcrStatus('Processing document...');
-
-    setTimeout(() => {
-      setOcrScanning(false);
-      setOcrStatus('File scanned & verified');
-      setOcrConfidence(98.8);
-      const currentKm = mileage ? `${Number(mileage).toLocaleString()} km` : '85,240 km';
-      const currentRs = totalCost > 0 ? `LKR ${totalCost.toLocaleString()}` : 'LKR 18,500';
-      setOcrExtractedOdo(currentKm);
-      setOcrExtractedCost(currentRs);
-    }, 700);
+  const handleInvoiceAttachmentSelect = (file: File) => {
+    setInvoiceAttachment(file);
   };
 
   const totalCost = (parseFloat(partsCost) || 0) + (parseFloat(labourCost) || 0);
@@ -287,13 +261,13 @@ export const AddMaintenanceRecordPage: React.FC = () => {
       let invoiceUrl: string = '';
 
       // Upload service photos and documents if attached
-      if (uploadedDocs.length > 0 || ocrInvoiceFile) {
+      if (uploadedDocs.length > 0 || invoiceAttachment) {
         const formData = new FormData();
         uploadedDocs.forEach((doc) => {
           formData.append('files', doc.file);
         });
-        if (ocrInvoiceFile) {
-          formData.append('invoice', ocrInvoiceFile);
+        if (invoiceAttachment) {
+          formData.append('invoice', invoiceAttachment);
         }
 
         try {
@@ -308,8 +282,15 @@ export const AddMaintenanceRecordPage: React.FC = () => {
               invoiceUrl = serviceImages[0];
             }
           }
-        } catch (uploadErr) {
-          console.warn('Document upload error:', uploadErr);
+        } catch (uploadErr: unknown) {
+          const uploadApiErr = uploadErr as { response?: { data?: { message?: string } }; message?: string } | undefined;
+          const uploadMsg =
+            uploadApiErr?.response?.data?.message ||
+            uploadApiErr?.message ||
+            'Failed to upload attached service files. Please check file formats and try again.';
+          setError(uploadMsg);
+          setLoading(false);
+          return;
         }
       }
 
@@ -1223,7 +1204,7 @@ export const AddMaintenanceRecordPage: React.FC = () => {
             </div>
           </div>
 
-          {/* Rail Card 2: AI Invoice Scanner (OCR) */}
+          {/* Rail Card 2: Service Document Attachment */}
           <div
             style={{
               background: '#FFFFFF',
@@ -1246,31 +1227,31 @@ export const AddMaintenanceRecordPage: React.FC = () => {
                   margin: 0,
                 }}
               >
-                AI Invoice Scanner (OCR)
+                Service Document Attachment
               </h3>
               <span
                 style={{
-                  background: '#ECFDF5',
-                  color: '#059669',
+                  background: '#EFF6FF',
+                  color: '#0056A2',
                   borderRadius: '12px',
                   padding: '2px 8px',
                   fontSize: '10.5px',
                   fontWeight: 700,
                 }}
               >
-                {ocrConfidence}% CONFIDENCE
+                PDF / IMAGE
               </span>
             </div>
 
-            {/* Hidden file input for OCR Invoice */}
+            {/* Hidden file input for Service Invoice Attachment */}
             <input
               type="file"
-              ref={ocrInputRef}
+              ref={invoiceInputRef}
               accept="application/pdf,image/*"
               style={{ display: 'none' }}
               onChange={(e) => {
                 if (e.target.files && e.target.files[0]) {
-                  handleOcrFileSelect(e.target.files[0]);
+                  handleInvoiceAttachmentSelect(e.target.files[0]);
                   e.target.value = '';
                 }
               }}
@@ -1278,7 +1259,7 @@ export const AddMaintenanceRecordPage: React.FC = () => {
 
             {/* Upload trigger box */}
             <div
-              onClick={() => ocrInputRef.current?.click()}
+              onClick={() => invoiceInputRef.current?.click()}
               style={{
                 border: '1.2px dashed #0056A2',
                 borderRadius: '10px',
@@ -1288,46 +1269,48 @@ export const AddMaintenanceRecordPage: React.FC = () => {
                 flexDirection: 'column',
                 alignItems: 'center',
                 gap: '6px',
-                background: ocrScanning ? '#EFF6FF' : '#F8FAFC',
+                background: '#F8FAFC',
                 cursor: 'pointer',
                 transition: 'all 0.15s ease',
               }}
-              title="Click to upload or scan a different invoice"
+              title="Click to attach a service invoice PDF or image"
             >
               <Upload size={24} style={{ color: '#0056A2' }} />
               <span style={{ fontWeight: 700, fontSize: '13px', color: '#0056A2', wordBreak: 'break-all' }}>
-                {ocrInvoiceFileName}
+                {invoiceAttachment ? invoiceAttachment.name : 'No invoice document attached'}
               </span>
-              <span style={{ fontSize: '12px', color: ocrScanning ? '#0056A2' : '#64748B', fontWeight: ocrScanning ? 600 : 400 }}>
-                {ocrScanning ? 'Processing document...' : `Scanner status: ${ocrStatus}`}
+              <span style={{ fontSize: '12px', color: '#64748B' }}>
+                {invoiceAttachment
+                  ? `Ready to upload (${(invoiceAttachment.size / 1024).toFixed(1)} KB)`
+                  : 'Optional PDF or image attached when saving this record'}
               </span>
               <span style={{ fontSize: '11px', color: '#0056A2', fontWeight: 600, textDecoration: 'underline', marginTop: '2px' }}>
-                Click to upload another invoice
+                {invoiceAttachment ? 'Click to replace attached invoice' : 'Click to attach invoice document'}
               </span>
             </div>
 
-            {/* Extracted Values Review */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-              <span style={{ fontWeight: 600, fontSize: '13px', color: '#0A1128' }}>
-                Extracted Values Review:
-              </span>
+            {invoiceAttachment && (
+              <button
+                type="button"
+                onClick={() => setInvoiceAttachment(null)}
+                style={{
+                  background: '#F8FAFC',
+                  border: '1px solid #CBD5E1',
+                  borderRadius: '8px',
+                  padding: '6px 10px',
+                  fontSize: '12px',
+                  fontWeight: 600,
+                  color: '#475569',
+                  cursor: 'pointer',
+                }}
+              >
+                Remove attached invoice
+              </button>
+            )}
 
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ color: '#64748B', fontSize: '12.5px' }}>Extracted Odo</span>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <strong style={{ fontSize: '13.5px', color: '#0A1128' }}>{ocrExtractedOdo}</strong>
-                  <Check size={16} style={{ color: '#50B748' }} />
-                </div>
-              </div>
-
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ color: '#64748B', fontSize: '12.5px' }}>Extracted Cost</span>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <strong style={{ fontSize: '13.5px', color: '#0A1128' }}>{ocrExtractedCost}</strong>
-                  <Check size={16} style={{ color: '#50B748' }} />
-                </div>
-              </div>
-            </div>
+            <p style={{ margin: 0, fontSize: '12px', color: '#64748B', lineHeight: '17px' }}>
+              Attached invoice documents are uploaded alongside this service record. Automatic data extraction is not enabled; please enter odometer and cost fields manually.
+            </p>
           </div>
 
           {/* Rail Card 3: Ledger Notice (Dark Blue Card) */}

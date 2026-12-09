@@ -11,6 +11,8 @@ export interface UserProfile {
   role: UserRole;
   status: 'active' | 'pending' | 'suspended';
   displayName?: string;
+  workshopName?: string;
+  businessRegNumber?: string;
   preferredLanguage?: string;
   timezone?: string;
   city?: string;
@@ -26,6 +28,8 @@ export interface UpdateProfilePayload {
   fullName?: string;
   phone?: string;
   displayName?: string;
+  workshopName?: string;
+  businessRegNumber?: string;
   preferredLanguage?: string;
   timezone?: string;
   city?: string;
@@ -47,6 +51,9 @@ export interface RegisterPayload {
   phone: string;
   password: string;
   role: 'owner' | 'garage';
+  workshopName?: string;
+  businessRegNumber?: string;
+  city?: string;
 }
 
 export interface LoginPayload {

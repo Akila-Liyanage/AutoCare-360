@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, Upload, CheckCircle2, AlertCircle } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, AlertCircle, Info } from 'lucide-react';
 import GarageLayout from '../../components/layout/GarageLayout';
 import api from '../../services/api';
+import { useAuth } from '../../hooks/useAuth';
 import '../../styles/garage-dashboard.css';
 
 interface CustomerVehicle {
@@ -12,12 +13,24 @@ interface CustomerVehicle {
   model: string;
 }
 
+interface GarageServiceRecordOption {
+  _id: string;
+  vehicleId?: string | { _id?: string; registrationNumber?: string };
+  serviceType?: string;
+  serviceDate?: string;
+  totalCost?: number;
+}
+
 export const GarageAddExpensePage: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const { user } = useAuth();
   const initialVehicleId = searchParams.get('vehicleId') || '';
+  const workshopName = user?.displayName || user?.fullName || 'your workshop';
 
   const [vehicles, setVehicles] = useState<CustomerVehicle[]>([]);
+  const [garageServiceRecords, setGarageServiceRecords] = useState<GarageServiceRecordOption[]>([]);
+  const [loadWarning, setLoadWarning] = useState<string>('');
   const [formData, setFormData] = useState({
     expenseDate: new Date().toISOString().slice(0, 10),
     category: 'Parts & work',
@@ -29,6 +42,7 @@ export const GarageAddExpensePage: React.FC = () => {
     paymentMethod: 'Debit card',
     paymentStatus: 'Paid',
     vehicleId: initialVehicleId,
+    serviceRecordId: '',
     notes: '',
   });
 
@@ -37,25 +51,55 @@ export const GarageAddExpensePage: React.FC = () => {
   const [successMsg, setSuccessMsg] = useState<string>('');
 
   useEffect(() => {
-    const fetchVehicles = async () => {
+    let isMounted = true;
+    const fetchLinkageOptions = async () => {
+      const errors: string[] = [];
       try {
         const res = await api.get('/garage/customer-vehicles');
         const list =
           (Array.isArray(res.data?.data) && res.data.data) ||
           (Array.isArray(res.data?.vehicles) && res.data.vehicles) ||
           [];
-        setVehicles(list);
-      } catch (err) {
-        console.error('Failed to load vehicles for expense linkage:', err);
+        if (isMounted) setVehicles(list);
+      } catch {
+        errors.push('associated vehicles');
+      }
+
+      try {
+        const srRes = await api.get('/garage/my-records');
+        const srList = Array.isArray(srRes.data?.data?.records) ? srRes.data.data.records : [];
+        if (isMounted) setGarageServiceRecords(srList);
+      } catch {
+        errors.push('garage service records');
+      }
+
+      if (isMounted && errors.length > 0) {
+        setLoadWarning(
+          `Unable to load ${errors.join(' and ')} for optional linkage. You can still record a general workshop expense.`
+        );
       }
     };
-    fetchVehicles();
+    fetchLinkageOptions();
+    return () => {
+      isMounted = false;
+    };
   }, []);
 
+  const filteredServiceRecords = garageServiceRecords.filter((sr) => {
+    if (!formData.vehicleId) return true;
+    const recVehicleId =
+      typeof sr.vehicleId === 'object' && sr.vehicleId !== null
+        ? sr.vehicleId._id
+        : sr.vehicleId;
+    return String(recVehicleId || '') === String(formData.vehicleId);
+  });
+
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => {
+    const { name, value } = e.target;
     setFormData((prev) => ({
       ...prev,
-      [e.target.name]: e.target.value,
+      [name]: value,
+      ...(name === 'vehicleId' ? { serviceRecordId: '' } : {}),
     }));
   };
 
@@ -88,6 +132,7 @@ export const GarageAddExpensePage: React.FC = () => {
         paymentMethod: formData.paymentMethod,
         paymentStatus: formData.paymentStatus,
         vehicleId: formData.vehicleId || undefined,
+        serviceRecordId: formData.serviceRecordId || undefined,
         notes: formData.notes,
       });
 
@@ -160,11 +205,32 @@ export const GarageAddExpensePage: React.FC = () => {
             margin: 0,
           }}
         >
-          Record an operating cost for Perera Auto Works.
+          Record an operating cost for {workshopName}.
         </p>
       </div>
 
       {/* Feedback Alerts */}
+      {loadWarning && (
+        <div
+          role="alert"
+          style={{
+            background: '#FFFBEB',
+            border: '1px solid #FDE68A',
+            borderRadius: '8px',
+            padding: '12px 16px',
+            color: '#92400E',
+            fontSize: '13px',
+            marginBottom: '16px',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px',
+          }}
+        >
+          <AlertCircle size={16} style={{ flexShrink: 0 }} />
+          <span>{loadWarning}</span>
+        </div>
+      )}
+
       {errorMsg && (
         <div
           style={{
@@ -443,25 +509,46 @@ export const GarageAddExpensePage: React.FC = () => {
                     Link to service record (optional)
                   </label>
                   <select
-                    disabled
+                    name="serviceRecordId"
+                    value={formData.serviceRecordId}
+                    onChange={handleChange}
+                    disabled={filteredServiceRecords.length === 0}
                     style={{
                       width: '100%',
                       padding: '8px 12px',
                       borderRadius: '6px',
-                      border: '1px solid #E2E8F0',
+                      border: '1px solid #CBD5E1',
                       fontSize: '13px',
-                      background: '#F8FAFC',
-                      color: '#94A3B8',
+                      background: filteredServiceRecords.length === 0 ? '#F8FAFC' : '#FFFFFF',
+                      color: filteredServiceRecords.length === 0 ? '#94A3B8' : '#0A1128',
                       boxSizing: 'border-box',
                     }}
                   >
-                    <option>No vehicle record linked</option>
+                    <option value="">
+                      {filteredServiceRecords.length === 0
+                        ? 'No garage service records available to link'
+                        : 'Do not link to a service record'}
+                    </option>
+                    {filteredServiceRecords.map((sr) => {
+                      const dateLabel = sr.serviceDate
+                        ? new Date(sr.serviceDate).toLocaleDateString('en-GB', {
+                            day: '2-digit',
+                            month: 'short',
+                            year: 'numeric',
+                          })
+                        : 'N/A';
+                      return (
+                        <option key={sr._id} value={sr._id}>
+                          {dateLabel} — {sr.serviceType || 'Service Record'}
+                        </option>
+                      );
+                    })}
                   </select>
                 </div>
               </div>
             </div>
 
-            {/* Box 3: Receipt & Notes */}
+            {/* Box 3: Reference & Notes */}
             <div
               style={{
                 background: '#FFFFFF',
@@ -476,22 +563,23 @@ export const GarageAddExpensePage: React.FC = () => {
 
               <div
                 style={{
-                  border: '1.5px dashed #CBD5E1',
+                  border: '1px solid #E2E8F0',
                   borderRadius: '10px',
-                  padding: '24px',
-                  textAlign: 'center',
+                  padding: '14px 16px',
                   background: '#F8FAFC',
-                  cursor: 'pointer',
                   marginBottom: '16px',
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: '10px',
+                  fontSize: '12.5px',
+                  color: '#475569',
+                  lineHeight: 1.5,
                 }}
               >
-                <Upload size={24} style={{ color: '#0056A2', margin: '0 auto 8px auto' }} />
-                <div style={{ fontSize: '13px', fontWeight: 600, color: '#0A1128' }}>
-                  Click to upload or drag and drop a receipt
-                </div>
-                <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '2px' }}>
-                  PNG, JPG, PDF up to 10MB
-                </div>
+                <Info size={16} style={{ color: '#0056A2', flexShrink: 0, marginTop: '2px' }} />
+                <span>
+                  Direct receipt file attachment is not enabled for workshop expenses yet. Enter the receipt or invoice reference number in the form above to track your proof of purchase.
+                </span>
               </div>
 
               <div>
@@ -614,17 +702,17 @@ export const GarageAddExpensePage: React.FC = () => {
               }}
             >
               <h3 style={{ fontSize: '14px', fontWeight: 700, margin: '0 0 8px 0', color: '#0A1128' }}>
-                Monthly workshop impact
+                Entry impact
               </h3>
               <p style={{ margin: '0 0 12px 0', fontSize: '12px', color: '#64748B' }}>
-                Operating spend for current fiscal period.
+                Amount to be added to your workshop operating expenses.
               </p>
 
               <div style={{ fontSize: '18px', fontWeight: 800, color: '#0A1128' }}>
-                LKR {(parsedAmount + 32000).toLocaleString()}
+                LKR {parsedAmount.toLocaleString()}
               </div>
-              <p style={{ margin: '4px 0 0 0', fontSize: '11.5px', color: '#50B748' }}>
-                On track for workshop budget
+              <p style={{ margin: '4px 0 0 0', fontSize: '11.5px', color: '#64748B' }}>
+                Monthly totals update automatically after saving.
               </p>
             </section>
 

@@ -19,24 +19,25 @@ export const GarageProfilePage: React.FC = () => {
   const navigate = useNavigate();
 
   const [profile, setProfile] = useState({
-    fullName: user?.fullName || user?.displayName || 'Workshop Manager',
-    displayName: user?.displayName || user?.fullName || 'Verified Workshop Partner',
-    workshopName: user?.displayName || user?.fullName || 'Verified Workshop Partner',
-    email: user?.email || 'workshop@autocare360.lk',
-    phone: user?.phone || '+94 77 000 1234',
+    fullName: user?.fullName || user?.displayName || 'Not provided',
+    displayName: user?.displayName || user?.workshopName || user?.fullName || 'Not provided',
+    workshopName: user?.workshopName || user?.displayName || user?.fullName || 'Not provided',
+    email: user?.email || 'Not provided',
+    phone: user?.phone || 'Not provided',
     role: 'Garage administrator',
     status: user?.status || 'active',
-    garageIdentifier: user?.accreditationNumber || 'BR-03',
-    validThrough: '31 Dec 2026',
+    garageIdentifier: user?.accreditationNumber || 'N/A',
+    validThrough: 'N/A',
     registrationType: 'Verified Garage Partner',
-    businessRegistrationNumber: 'PV-PAW-2024-0318',
-    city: user?.city || 'Colombo 05, Western Province',
+    businessRegistrationNumber: user?.businessRegNumber || 'Not provided',
+    city: user?.city || 'Not provided',
   });
 
   const [isEditing, setIsEditing] = useState<boolean>(false);
   const [editForm, setEditForm] = useState({ ...profile });
   const [saveLoading, setSaveLoading] = useState<boolean>(false);
   const [successMsg, setSuccessMsg] = useState<string>('');
+  const [saveError, setSaveError] = useState<string>('');
 
   useEffect(() => {
     let isMounted = true;
@@ -44,22 +45,39 @@ export const GarageProfilePage: React.FC = () => {
       try {
         const res = await api.get('/garage/profile');
         if (isMounted && res.data?.data?.profile) {
-          setProfile(res.data.data.profile);
-          setEditForm(res.data.data.profile);
+          const p = res.data.data.profile;
+          const normalized = {
+            fullName: p.fullName || user?.fullName || 'Not provided',
+            displayName: p.displayName || p.fullName || user?.displayName || 'Not provided',
+            workshopName: p.workshopName || p.displayName || p.fullName || 'Not provided',
+            email: p.email || user?.email || 'Not provided',
+            phone: p.phone || 'Not provided',
+            role: p.role || 'Garage administrator',
+            status: p.status || user?.status || 'active',
+            garageIdentifier: p.accreditationNumber || p.garageIdentifier || user?.accreditationNumber || 'N/A',
+            validThrough: p.validThrough || 'N/A',
+            registrationType: p.registrationType || 'Verified Garage Partner',
+            businessRegistrationNumber:
+              p.businessRegNumber || p.businessRegistrationNumber || user?.businessRegNumber || 'Not provided',
+            city: p.city || 'Not provided',
+          };
+          setProfile(normalized);
+          setEditForm(normalized);
         }
       } catch {
-        // Fallback to authenticated user info
+        // Retain authenticated user values when profile endpoint is unavailable
       }
     };
     fetchProfile();
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [user]);
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaveLoading(true);
+    setSaveError('');
     try {
       await api.put('/garage/profile', {
         fullName: editForm.fullName,
@@ -71,8 +89,8 @@ export const GarageProfilePage: React.FC = () => {
       setIsEditing(false);
       setSuccessMsg('Workshop profile details updated successfully.');
       setTimeout(() => setSuccessMsg(''), 4000);
-    } catch (err) {
-      console.error('Error saving profile:', err);
+    } catch {
+      setSaveError('Failed to save profile changes. Please try again.');
     } finally {
       setSaveLoading(false);
     }
@@ -189,8 +207,25 @@ export const GarageProfilePage: React.FC = () => {
         </div>
       )}
 
+      {saveError && (
+        <div
+          role="alert"
+          style={{
+            background: '#FEF2F2',
+            border: '1px solid #FECACA',
+            borderRadius: '8px',
+            padding: '12px 16px',
+            color: '#B91C1C',
+            fontSize: '13px',
+            marginBottom: '16px',
+          }}
+        >
+          {saveError}
+        </div>
+      )}
+
       {/* ====================================================================
-          HERO BANNER (Figma Image 4)
+          HERO BANNER
           ==================================================================== */}
       <section
         style={{
@@ -273,7 +308,7 @@ export const GarageProfilePage: React.FC = () => {
       </section>
 
       {/* ====================================================================
-          2x2 GRID (Figma Image 4)
+          2x2 GRID
           ==================================================================== */}
       <div
         style={{
@@ -333,7 +368,7 @@ export const GarageProfilePage: React.FC = () => {
           </div>
 
           <p style={{ margin: 0, fontSize: '11.5px', color: '#94A3B8' }}>
-            Design sample contact details - not verified personal information.
+            Account contact details linked to your authenticated workshop profile.
           </p>
         </section>
 
@@ -435,7 +470,7 @@ export const GarageProfilePage: React.FC = () => {
           </div>
 
           <p style={{ margin: 0, fontSize: '11.5px', color: '#94A3B8' }}>
-            BRN shown as illustrative design content.
+            Accreditation and registration details as recorded on your workshop account.
           </p>
         </section>
 
@@ -459,30 +494,30 @@ export const GarageProfilePage: React.FC = () => {
           </div>
 
           <p style={{ margin: '0 0 16px 0', fontSize: '12.5px', color: '#64748B', lineHeight: '18px' }}>
-            Manage your password securely from Edit Profile. Your password is never displayed.
+            In-profile password changes are not enabled. Use the Forgot Password recovery flow on the sign-in screen to reset your password.
           </p>
 
           <button
             type="button"
-            onClick={() => setIsEditing(true)}
+            disabled
             style={{
-              background: '#F1F5F9',
-              border: '1px solid #CBD5E1',
+              background: '#F8FAFC',
+              border: '1px solid #E2E8F0',
               borderRadius: '6px',
               padding: '7px 14px',
               fontSize: '12.5px',
               fontWeight: 600,
-              color: '#334155',
-              cursor: 'pointer',
+              color: '#94A3B8',
+              cursor: 'not-allowed',
             }}
           >
-            Update password
+            Password update unavailable here
           </button>
         </section>
       </div>
 
       {/* ====================================================================
-          INFORMATION NOTICE (Figma Image 4)
+          INFORMATION NOTICE
           ==================================================================== */}
       <div
         style={{

@@ -15,6 +15,7 @@ import {
   Ban,
   Clock,
   Eye,
+  EyeOff,
   Trash2,
   Mail,
   Phone,
@@ -54,16 +55,12 @@ import adminService, {
   type UserStatus,
   type UserAnalyticsData
 } from '../../services/adminService';
-import {
-  MOCK_ADMIN_USERS,
-  MOCK_USER_ANALYTICS,
-  MOCK_ROLE_DISTRIBUTION,
-  MOCK_STATUS_DISTRIBUTION,
-  MOCK_VEHICLE_OWNERSHIP_DISTRIBUTION,
-  MOCK_DUMMY_VEHICLES_MAP,
-  MOCK_GROWTH_TRENDS
-} from './adminUserData';
 import '../../styles/admin.css';
+
+const extractApiError = (err: unknown, fallback: string): string => {
+  const errObj = err as { response?: { data?: { message?: string } }; message?: string };
+  return errObj?.response?.data?.message || errObj?.message || fallback;
+};
 
 export const AdminUserManagementPage: React.FC = () => {
   // Primary navigation sub-tab
@@ -80,9 +77,11 @@ export const AdminUserManagementPage: React.FC = () => {
   const [itemsPerPage, setItemsPerPage] = useState<number>(10);
 
   // Data states
-  const [users, setUsers] = useState<AdminUser[]>(MOCK_ADMIN_USERS);
-  const [analytics, setAnalytics] = useState<UserAnalyticsData>(MOCK_USER_ANALYTICS);
+  const [users, setUsers] = useState<AdminUser[]>([]);
+  const [analytics, setAnalytics] = useState<UserAnalyticsData | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [analyticsError, setAnalyticsError] = useState<string | null>(null);
   const [feedbackToast, setFeedbackToast] = useState<{ message: string; type: 'success' | 'error' | 'info' } | null>(null);
 
   // Modal states
@@ -97,13 +96,14 @@ export const AdminUserManagementPage: React.FC = () => {
     fullName: '',
     email: '',
     phone: '',
-    password: 'Password123!',
+    password: '',
     role: 'owner' as UserRole,
     status: 'active' as UserStatus,
     city: 'Colombo',
     country: 'Sri Lanka',
     displayName: '',
   });
+  const [showPassword, setShowPassword] = useState<boolean>(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
@@ -117,39 +117,39 @@ export const AdminUserManagementPage: React.FC = () => {
     }, 4500);
   }, []);
 
-  // Fetch users & analytics from backend with seamless fallback to mock data
+  // Fetch real users & analytics from backend without mock fallbacks
   const fetchData = useCallback(async () => {
     setIsLoading(true);
-    try {
-      // 1. Fetch Users
-      const userRes = await adminService.getUsers({
-        role: roleFilter !== 'all' ? roleFilter : undefined,
-        status: statusFilter !== 'all' ? statusFilter : undefined,
-        search: searchQuery.trim() || undefined,
-        sort: sortBy === 'vehicles_desc' ? undefined : (sortBy as 'newest' | 'oldest' | 'name_asc'),
-      });
-
-      if (userRes && userRes.users && userRes.users.length > 0) {
-        setUsers(userRes.users);
-      } else {
-        // Apply mock users fallback
-        setUsers(MOCK_ADMIN_USERS);
-      }
-    } catch {
-      // Fallback seamlessly to mock data so UI is always interactive
-      setUsers(MOCK_ADMIN_USERS);
-    }
+    setLoadError(null);
+    setAnalyticsError(null);
 
     try {
-      // 2. Fetch Analytics
-      const analyticsRes = await adminService.getUserAnalytics();
-      if (analyticsRes && analyticsRes.overview) {
-        setAnalytics(analyticsRes);
+      const [userRes, analyticsRes] = await Promise.allSettled([
+        adminService.getUsers({
+          role: roleFilter !== 'all' ? roleFilter : undefined,
+          status: statusFilter !== 'all' ? statusFilter : undefined,
+          search: searchQuery.trim() || undefined,
+          sort: sortBy === 'vehicles_desc' ? undefined : (sortBy as 'newest' | 'oldest' | 'name_asc'),
+        }),
+        adminService.getUserAnalytics(),
+      ]);
+
+      if (userRes.status === 'fulfilled') {
+        setUsers(Array.isArray(userRes.value?.users) ? userRes.value.users : []);
       } else {
-        setAnalytics(MOCK_USER_ANALYTICS);
+        setLoadError(extractApiError(userRes.reason, 'Failed to load platform users. Please try again.'));
       }
-    } catch {
-      setAnalytics(MOCK_USER_ANALYTICS);
+
+      if (analyticsRes.status === 'fulfilled' && analyticsRes.value?.overview) {
+        setAnalytics(analyticsRes.value);
+      } else {
+        setAnalytics(null);
+        if (analyticsRes.status === 'rejected') {
+          setAnalyticsError(
+            extractApiError(analyticsRes.reason, 'Analytics data is currently unavailable.')
+          );
+        }
+      }
     } finally {
       setIsLoading(false);
     }
@@ -158,6 +158,9 @@ export const AdminUserManagementPage: React.FC = () => {
   useEffect(() => {
     let isMounted = true;
     const loadData = async () => {
+      setIsLoading(true);
+      setLoadError(null);
+      setAnalyticsError(null);
       try {
         const [userRes, analyticsRes] = await Promise.allSettled([
           adminService.getUsers({
@@ -171,21 +174,21 @@ export const AdminUserManagementPage: React.FC = () => {
 
         if (!isMounted) return;
 
-        if (userRes.status === 'fulfilled' && userRes.value?.users?.length) {
-          setUsers(userRes.value.users);
+        if (userRes.status === 'fulfilled') {
+          setUsers(Array.isArray(userRes.value?.users) ? userRes.value.users : []);
         } else {
-          setUsers(MOCK_ADMIN_USERS);
+          setLoadError(extractApiError(userRes.reason, 'Failed to load platform users. Please try again.'));
         }
 
         if (analyticsRes.status === 'fulfilled' && analyticsRes.value?.overview) {
           setAnalytics(analyticsRes.value);
         } else {
-          setAnalytics(MOCK_USER_ANALYTICS);
-        }
-      } catch {
-        if (isMounted) {
-          setUsers(MOCK_ADMIN_USERS);
-          setAnalytics(MOCK_USER_ANALYTICS);
+          setAnalytics(null);
+          if (analyticsRes.status === 'rejected') {
+            setAnalyticsError(
+              extractApiError(analyticsRes.reason, 'Analytics data is currently unavailable.')
+            );
+          }
         }
       } finally {
         if (isMounted) {
@@ -263,22 +266,94 @@ export const AdminUserManagementPage: React.FC = () => {
     return filteredUsers.slice(start, start + itemsPerPage);
   }, [filteredUsers, currentPage, itemsPerPage]);
 
+  // Derived real analytics datasets (no mock fallbacks)
+  const overviewMetrics = useMemo(() => {
+    const ov = analytics?.overview;
+    return {
+      totalUsers: ov ? ov.totalUsers : 0,
+      totalOwners: ov ? ov.totalOwners : 0,
+      totalGarages: ov ? ov.totalGarages : 0,
+      totalAdmins: ov ? ov.totalAdmins : 0,
+      activeUsers: ov ? ov.activeUsers : 0,
+      pendingUsers: ov ? ov.pendingUsers : 0,
+      suspendedUsers: ov ? ov.suspendedUsers : 0,
+      avgVehiclesPerOwner: ov ? ov.avgVehiclesPerOwner : 'N/A',
+      activityRate: ov ? ov.activityRate : 'N/A',
+      growthRate: ov ? ov.growthRate : 'N/A',
+    };
+  }, [analytics]);
+
+  const roleDistributionData = useMemo(() => {
+    const owners = overviewMetrics.totalOwners;
+    const garages = overviewMetrics.totalGarages;
+    const admins = overviewMetrics.totalAdmins;
+    const total = owners + garages + admins;
+    if (total === 0) return [];
+    return [
+      { name: 'Vehicle Owners', value: Math.round((owners / total) * 100), color: '#0056A2' },
+      { name: 'Garage Workshops', value: Math.round((garages / total) * 100), color: '#10b981' },
+      { name: 'System Admins', value: Math.round((admins / total) * 100), color: '#f59e0b' },
+    ];
+  }, [overviewMetrics]);
+
+  const statusDistributionData = useMemo(() => {
+    return [
+      { name: 'Active', count: overviewMetrics.activeUsers, fill: '#10b981' },
+      { name: 'Pending', count: overviewMetrics.pendingUsers, fill: '#f59e0b' },
+      { name: 'Suspended', count: overviewMetrics.suspendedUsers, fill: '#ef4444' },
+    ];
+  }, [overviewMetrics]);
+
+  const growthTrendsData = useMemo(() => {
+    if (analytics?.growthTrends && analytics.growthTrends.length > 0) {
+      return analytics.growthTrends;
+    }
+    const buckets = new Map<string, { month: string; owners: number; garages: number; total: number }>();
+    users.forEach((u) => {
+      if (!u.createdAt) return;
+      const d = new Date(u.createdAt);
+      if (Number.isNaN(d.getTime())) return;
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      const label = d.toLocaleDateString('en-GB', { month: 'short', year: '2-digit' });
+      const existing = buckets.get(key) || { month: label, owners: 0, garages: 0, total: 0 };
+      if (u.role === 'owner') existing.owners += 1;
+      if (u.role === 'garage') existing.garages += 1;
+      existing.total += 1;
+      buckets.set(key, existing);
+    });
+    return Array.from(buckets.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([, val]) => val);
+  }, [analytics, users]);
+
+  const vehicleOwnershipData = useMemo(() => {
+    const owners = users.filter((u) => u.role === 'owner');
+    if (owners.length === 0) return [];
+    const zeroCount = owners.filter((u) => (u.vehicleCount || 0) === 0).length;
+    const oneCount = owners.filter((u) => (u.vehicleCount || 0) === 1).length;
+    const multiCount = owners.filter((u) => (u.vehicleCount || 0) >= 2).length;
+    return [
+      { name: '0 Vehicles', value: Math.round((zeroCount / owners.length) * 100), color: '#94a3b8' },
+      { name: '1 Vehicle', value: Math.round((oneCount / owners.length) * 100), color: '#0056A2' },
+      { name: '2+ Vehicles', value: Math.round((multiCount / owners.length) * 100), color: '#10b981' },
+    ].filter((item) => item.value > 0);
+  }, [users]);
+
+  const pendingGarageCount = useMemo(
+    () => users.filter((u) => u.role === 'garage' && u.status === 'pending').length,
+    [users]
+  );
+
   // Handle seed dummy users button (development only)
   const handleSeedDummyUsers = async () => {
     if (!import.meta.env.DEV) return;
     setIsLoading(true);
     try {
-      await adminService.seedDummyUsers();
-      showToast('Rich dummy user directory loaded successfully with Sri Lankan vehicle profiles!');
-      // Populate complete mock list
-      setUsers(MOCK_ADMIN_USERS);
-      setAnalytics(MOCK_USER_ANALYTICS);
-    } catch {
-      // Offline fallback: set mock data directly
-      setUsers(MOCK_ADMIN_USERS);
-      setAnalytics(MOCK_USER_ANALYTICS);
-      showToast('Populated 18 realistic dummy users with analytics metrics.');
-    } finally {
+      const res = await adminService.seedDummyUsers();
+      showToast(res.message || 'Dummy users seeded successfully.');
+      await fetchData();
+    } catch (err: unknown) {
+      showToast(extractApiError(err, 'Failed to seed dummy users.'), 'error');
       setIsLoading(false);
     }
   };
@@ -293,12 +368,11 @@ export const AdminUserManagementPage: React.FC = () => {
         prev.map((u) => (u._id === user._id ? { ...u, status: newStatus } : u))
       );
       showToast(`User "${user.fullName}" is now ${newStatus.toUpperCase()}.`);
-    } catch {
-      // Optimistic local update
-      setUsers((prev) =>
-        prev.map((u) => (u._id === user._id ? { ...u, status: newStatus } : u))
+    } catch (err: unknown) {
+      showToast(
+        extractApiError(err, `Failed to update status for "${user.fullName}". Please try again.`),
+        'error'
       );
-      showToast(`User status updated to ${newStatus}.`);
     } finally {
       setStatusChangeTarget(null);
     }
@@ -311,10 +385,11 @@ export const AdminUserManagementPage: React.FC = () => {
       await adminService.deleteUser(userToDelete._id);
       setUsers((prev) => prev.filter((u) => u._id !== userToDelete._id));
       showToast(`User account "${userToDelete.fullName}" has been removed.`, 'info');
-    } catch {
-      // Optimistic local removal
-      setUsers((prev) => prev.filter((u) => u._id !== userToDelete._id));
-      showToast(`Removed "${userToDelete.fullName}" from directory.`, 'info');
+    } catch (err: unknown) {
+      showToast(
+        extractApiError(err, `Failed to delete "${userToDelete.fullName}". Please try again.`),
+        'error'
+      );
     } finally {
       setUserToDelete(null);
     }
@@ -327,47 +402,37 @@ export const AdminUserManagementPage: React.FC = () => {
       setFormError('Please fill in all required fields (Full Name, Email, Phone).');
       return;
     }
+    if (!newUserForm.password || newUserForm.password.length < 8) {
+      setFormError('Please enter a password with at least 8 characters.');
+      return;
+    }
     setIsSubmitting(true);
     setFormError(null);
 
     try {
       const created = await adminService.createUser({
         ...newUserForm,
-        password: newUserForm.password || 'Password123!',
+        password: newUserForm.password,
       });
       setUsers((prev) => [created, ...prev]);
-      showToast(`User "${newUserForm.fullName}" registered successfully.`);
+      showToast(`User "${created.fullName || newUserForm.fullName}" registered successfully.`);
       setIsCreateModalOpen(false);
+      setShowPassword(false);
       setNewUserForm({
         fullName: '',
         email: '',
         phone: '',
-        password: 'Password123!',
+        password: '',
         role: 'owner',
         status: 'active',
         city: 'Colombo',
         country: 'Sri Lanka',
         displayName: '',
       });
-    } catch {
-      // Local optimistic fallback
-      const mockCreated: AdminUser = {
-        _id: `usr-${Date.now().toString().slice(-4)}`,
-        fullName: newUserForm.fullName.trim(),
-        displayName: newUserForm.displayName.trim() || newUserForm.fullName.trim(),
-        email: newUserForm.email.toLowerCase().trim(),
-        phone: newUserForm.phone.trim(),
-        role: newUserForm.role,
-        status: newUserForm.status,
-        city: newUserForm.city,
-        country: newUserForm.country,
-        vehicleCount: newUserForm.role === 'owner' ? 1 : 0,
-        createdAt: new Date().toISOString(),
-        lastActive: 'Just now',
-      };
-      setUsers((prev) => [mockCreated, ...prev]);
-      showToast(`User "${newUserForm.fullName}" registered.`);
-      setIsCreateModalOpen(false);
+    } catch (err: unknown) {
+      const msg = extractApiError(err, 'Failed to create user account. Please check the details and try again.');
+      setFormError(msg);
+      showToast(msg, 'error');
     } finally {
       setIsSubmitting(false);
     }
@@ -565,7 +630,7 @@ export const AdminUserManagementPage: React.FC = () => {
                 <Building2 size={16} />
                 <span>Garage Verification</span>
                 <span className="autocare-admin-pill-badge is-amber">
-                  {users.filter((u) => u.role === 'garage' && u.status === 'pending').length || 2} Pending
+                  {pendingGarageCount} Pending
                 </span>
                 <ExternalLink size={13} style={{ marginLeft: 4, opacity: 0.7 }} />
               </Link>
@@ -581,12 +646,12 @@ export const AdminUserManagementPage: React.FC = () => {
                   <Users size={20} />
                 </div>
               </div>
-              <div className="autocare-metric-value">{analytics.overview.totalUsers}</div>
+              <div className="autocare-metric-value">{overviewMetrics.totalUsers}</div>
               <div className="autocare-metric-meta">
                 <span className="autocare-trend-pill is-up">
-                  <TrendingUp size={12} /> {analytics.overview.growthRate}
+                  <TrendingUp size={12} /> {overviewMetrics.growthRate}
                 </span>
-                <span className="autocare-metric-subtext">vs last month</span>
+                <span className="autocare-metric-subtext">live count</span>
               </div>
             </div>
 
@@ -597,10 +662,10 @@ export const AdminUserManagementPage: React.FC = () => {
                   <Car size={20} />
                 </div>
               </div>
-              <div className="autocare-metric-value">{analytics.overview.totalOwners}</div>
+              <div className="autocare-metric-value">{overviewMetrics.totalOwners}</div>
               <div className="autocare-metric-meta">
                 <span className="autocare-metric-subtext">
-                  Avg <strong>{analytics.overview.avgVehiclesPerOwner}</strong> vehicles per owner
+                  Avg <strong>{overviewMetrics.avgVehiclesPerOwner}</strong> vehicles per owner
                 </span>
               </div>
             </div>
@@ -612,10 +677,10 @@ export const AdminUserManagementPage: React.FC = () => {
                   <Building2 size={20} />
                 </div>
               </div>
-              <div className="autocare-metric-value">{analytics.overview.totalGarages}</div>
+              <div className="autocare-metric-value">{overviewMetrics.totalGarages}</div>
               <div className="autocare-metric-meta">
                 <span className="autocare-trend-pill is-amber">
-                  <Clock size={12} /> {analytics.overview.pendingUsers} Pending Review
+                  <Clock size={12} /> {overviewMetrics.pendingUsers} Pending Review
                 </span>
               </div>
             </div>
@@ -627,10 +692,10 @@ export const AdminUserManagementPage: React.FC = () => {
                   <Shield size={20} />
                 </div>
               </div>
-              <div className="autocare-metric-value">{analytics.overview.totalAdmins}</div>
+              <div className="autocare-metric-value">{overviewMetrics.totalAdmins}</div>
               <div className="autocare-metric-meta">
                 <span className="autocare-metric-subtext">
-                  Activity Rate: <strong>{analytics.overview.activityRate}</strong>
+                  Activity Rate: <strong>{overviewMetrics.activityRate}</strong>
                 </span>
               </div>
             </div>
@@ -771,6 +836,21 @@ export const AdminUserManagementPage: React.FC = () => {
                   <Loader2 size={36} className="autocare-spin" style={{ color: '#0056A2' }} />
                   <p className="autocare-admin-state-text">Loading platform users...</p>
                 </div>
+              ) : loadError ? (
+                <div className="autocare-admin-state-box" role="alert">
+                  <div className="autocare-admin-state-icon is-empty">
+                    <AlertTriangle size={32} style={{ color: '#DC2626' }} />
+                  </div>
+                  <h2 className="autocare-admin-state-title">Unable to Load Users</h2>
+                  <p className="autocare-admin-state-text">{loadError}</p>
+                  <button
+                    type="button"
+                    onClick={fetchData}
+                    className="autocare-admin-btn autocare-admin-btn-primary"
+                  >
+                    <RefreshCw size={14} /> Retry
+                  </button>
+                </div>
               ) : filteredUsers.length === 0 ? (
                 <div className="autocare-admin-state-box">
                   <div className="autocare-admin-state-icon is-empty">
@@ -901,7 +981,9 @@ export const AdminUserManagementPage: React.FC = () => {
                               <td>
                                 <div className="autocare-location-cell">
                                   <MapPin size={13} style={{ color: '#64748b' }} aria-hidden="true" />
-                                  <span>{user.city || 'Colombo'}, {user.country || 'Sri Lanka'}</span>
+                                  <span>
+                                    {[user.city, user.country].filter(Boolean).join(', ') || 'Not specified'}
+                                  </span>
                                 </div>
                               </td>
 
@@ -909,7 +991,8 @@ export const AdminUserManagementPage: React.FC = () => {
                               <td>
                                 {user.role === 'owner' ? (
                                   <span className="autocare-vehicle-count-pill" title="Registered vehicles in Digital Passport">
-                                    <Car size={13} /> {user.vehicleCount ?? 1} {(user.vehicleCount ?? 1) === 1 ? 'Car' : 'Cars'}
+                                    <Car size={13} /> {user.vehicleCount ?? 0}{' '}
+                                    {(user.vehicleCount ?? 0) === 1 ? 'Car' : 'Cars'}
                                   </span>
                                 ) : user.role === 'garage' ? (
                                   <span className="autocare-badge-muted">Workshop</span>
@@ -927,7 +1010,7 @@ export const AdminUserManagementPage: React.FC = () => {
                                         month: 'short',
                                         year: 'numeric',
                                       })
-                                    : 'May 2026'}
+                                    : 'N/A'}
                                 </span>
                               </td>
 
@@ -1046,9 +1129,15 @@ export const AdminUserManagementPage: React.FC = () => {
                   </p>
                 </div>
                 <div className="autocare-analytics-badge-time">
-                  <Calendar size={14} /> Live Telemetry ?" Updated Just Now
+                  <Calendar size={14} /> {analytics ? 'Live Backend Telemetry' : 'Analytics Unavailable'}
                 </div>
               </div>
+
+              {analyticsError && (
+                <div className="autocare-form-error" role="alert" style={{ marginBottom: '16px' }}>
+                  <AlertTriangle size={15} /> {analyticsError}
+                </div>
+              )}
 
               {/* Charts Grid */}
               <div className="autocare-charts-grid">
@@ -1057,57 +1146,63 @@ export const AdminUserManagementPage: React.FC = () => {
                   <div className="autocare-chart-header">
                     <div>
                       <h3 className="autocare-chart-title">Platform User Growth Trajectory</h3>
-                      <p className="autocare-chart-subtitle">Monthly cumulative user and garage registrations (Past 6 Months)</p>
+                      <p className="autocare-chart-subtitle">Monthly user and garage registrations</p>
                     </div>
                     <span className="autocare-trend-pill is-up">
-                      <TrendingUp size={13} /> +24.6% Monthly Growth
+                      <TrendingUp size={13} /> {overviewMetrics.totalUsers} Total Users
                     </span>
                   </div>
                   <div className="autocare-chart-body" style={{ height: 280 }}>
-                    <ResponsiveContainer width="100%" height="100%">
-                      <AreaChart data={MOCK_GROWTH_TRENDS} margin={{ top: 10, right: 30, left: 0, bottom: 0 }}>
-                        <defs>
-                          <linearGradient id="colorOwners" x1="0" y1="0" x2="0" y2="1">
-                            <stop offset="5%" stopColor="#0056A2" stopOpacity={0.4} />
-                            <stop offset="95%" stopColor="#0056A2" stopOpacity={0.0} />
-                          </linearGradient>
-                          <linearGradient id="colorGarages" x1="0" y1="0" x2="0" y2="1">
-                            <stop offset="5%" stopColor="#10b981" stopOpacity={0.4} />
-                            <stop offset="95%" stopColor="#10b981" stopOpacity={0.0} />
-                          </linearGradient>
-                        </defs>
-                        <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
-                        <XAxis dataKey="month" stroke="#64748b" fontSize={12} tickLine={false} />
-                        <YAxis stroke="#64748b" fontSize={12} tickLine={false} />
-                        <Tooltip
-                          contentStyle={{
-                            backgroundColor: '#ffffff',
-                            borderRadius: '10px',
-                            border: '1px solid #e2e8f0',
-                            boxShadow: '0 8px 24px rgba(0,0,0,0.12)',
-                          }}
-                        />
-                        <Legend verticalAlign="top" height={36} />
-                        <Area
-                          type="monotone"
-                          dataKey="owners"
-                          name="Vehicle Owners"
-                          stroke="#0056A2"
-                          strokeWidth={2.5}
-                          fillOpacity={1}
-                          fill="url(#colorOwners)"
-                        />
-                        <Area
-                          type="monotone"
-                          dataKey="garages"
-                          name="Garage Workshops"
-                          stroke="#10b981"
-                          strokeWidth={2.5}
-                          fillOpacity={1}
-                          fill="url(#colorGarages)"
-                        />
-                      </AreaChart>
-                    </ResponsiveContainer>
+                    {growthTrendsData.length === 0 ? (
+                      <div className="autocare-admin-state-text" style={{ padding: '40px 0', textAlign: 'center' }}>
+                        No registration trend data available yet.
+                      </div>
+                    ) : (
+                      <ResponsiveContainer width="100%" height="100%">
+                        <AreaChart data={growthTrendsData} margin={{ top: 10, right: 30, left: 0, bottom: 0 }}>
+                          <defs>
+                            <linearGradient id="colorOwners" x1="0" y1="0" x2="0" y2="1">
+                              <stop offset="5%" stopColor="#0056A2" stopOpacity={0.4} />
+                              <stop offset="95%" stopColor="#0056A2" stopOpacity={0.0} />
+                            </linearGradient>
+                            <linearGradient id="colorGarages" x1="0" y1="0" x2="0" y2="1">
+                              <stop offset="5%" stopColor="#10b981" stopOpacity={0.4} />
+                              <stop offset="95%" stopColor="#10b981" stopOpacity={0.0} />
+                            </linearGradient>
+                          </defs>
+                          <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
+                          <XAxis dataKey="month" stroke="#64748b" fontSize={12} tickLine={false} />
+                          <YAxis stroke="#64748b" fontSize={12} tickLine={false} />
+                          <Tooltip
+                            contentStyle={{
+                              backgroundColor: '#ffffff',
+                              borderRadius: '10px',
+                              border: '1px solid #e2e8f0',
+                              boxShadow: '0 8px 24px rgba(0,0,0,0.12)',
+                            }}
+                          />
+                          <Legend verticalAlign="top" height={36} />
+                          <Area
+                            type="monotone"
+                            dataKey="owners"
+                            name="Vehicle Owners"
+                            stroke="#0056A2"
+                            strokeWidth={2.5}
+                            fillOpacity={1}
+                            fill="url(#colorOwners)"
+                          />
+                          <Area
+                            type="monotone"
+                            dataKey="garages"
+                            name="Garage Workshops"
+                            stroke="#10b981"
+                            strokeWidth={2.5}
+                            fillOpacity={1}
+                            fill="url(#colorGarages)"
+                          />
+                        </AreaChart>
+                      </ResponsiveContainer>
+                    )}
                   </div>
                 </div>
 
@@ -1120,32 +1215,38 @@ export const AdminUserManagementPage: React.FC = () => {
                     </div>
                   </div>
                   <div className="autocare-chart-body" style={{ height: 260 }}>
-                    <ResponsiveContainer width="100%" height="100%">
-                      <PieChart>
-                        <Pie
-                          data={MOCK_ROLE_DISTRIBUTION}
-                          cx="50%"
-                          cy="50%"
-                          innerRadius={65}
-                          outerRadius={95}
-                          paddingAngle={4}
-                          dataKey="value"
-                        >
-                          {MOCK_ROLE_DISTRIBUTION.map((entry, index) => (
-                            <Cell key={`cell-${index}`} fill={entry.color} />
-                          ))}
-                        </Pie>
-                        <Tooltip
-                          formatter={(value) => [`${value}% of users`, 'Share']}
-                          contentStyle={{
-                            backgroundColor: '#ffffff',
-                            borderRadius: '8px',
-                            border: '1px solid #e2e8f0',
-                          }}
-                        />
-                        <Legend verticalAlign="bottom" height={36} />
-                      </PieChart>
-                    </ResponsiveContainer>
+                    {roleDistributionData.length === 0 ? (
+                      <div className="autocare-admin-state-text" style={{ padding: '40px 0', textAlign: 'center' }}>
+                        No role distribution data available.
+                      </div>
+                    ) : (
+                      <ResponsiveContainer width="100%" height="100%">
+                        <PieChart>
+                          <Pie
+                            data={roleDistributionData}
+                            cx="50%"
+                            cy="50%"
+                            innerRadius={65}
+                            outerRadius={95}
+                            paddingAngle={4}
+                            dataKey="value"
+                          >
+                            {roleDistributionData.map((entry, index) => (
+                              <Cell key={`cell-${index}`} fill={entry.color} />
+                            ))}
+                          </Pie>
+                          <Tooltip
+                            formatter={(value) => [`${value}% of users`, 'Share']}
+                            contentStyle={{
+                              backgroundColor: '#ffffff',
+                              borderRadius: '8px',
+                              border: '1px solid #e2e8f0',
+                            }}
+                          />
+                          <Legend verticalAlign="bottom" height={36} />
+                        </PieChart>
+                      </ResponsiveContainer>
+                    )}
                   </div>
                 </div>
 
@@ -1159,7 +1260,7 @@ export const AdminUserManagementPage: React.FC = () => {
                   </div>
                   <div className="autocare-chart-body" style={{ height: 260 }}>
                     <ResponsiveContainer width="100%" height="100%">
-                      <BarChart data={MOCK_STATUS_DISTRIBUTION} margin={{ top: 10, right: 20, left: 0, bottom: 5 }}>
+                      <BarChart data={statusDistributionData} margin={{ top: 10, right: 20, left: 0, bottom: 5 }}>
                         <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
                         <XAxis dataKey="name" stroke="#64748b" fontSize={12} tickLine={false} />
                         <YAxis stroke="#64748b" fontSize={12} tickLine={false} />
@@ -1171,7 +1272,7 @@ export const AdminUserManagementPage: React.FC = () => {
                           }}
                         />
                         <Bar dataKey="count" radius={[6, 6, 0, 0]}>
-                          {MOCK_STATUS_DISTRIBUTION.map((entry, index) => (
+                          {statusDistributionData.map((entry, index) => (
                             <Cell key={`status-cell-${index}`} fill={entry.fill} />
                           ))}
                         </Bar>
@@ -1189,25 +1290,31 @@ export const AdminUserManagementPage: React.FC = () => {
                     </div>
                   </div>
                   <div className="autocare-chart-body" style={{ height: 260 }}>
-                    <ResponsiveContainer width="100%" height="100%">
-                      <BarChart
-                        data={analytics.cityStats}
-                        layout="vertical"
-                        margin={{ top: 5, right: 30, left: 30, bottom: 5 }}
-                      >
-                        <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" horizontal={false} />
-                        <XAxis type="number" stroke="#64748b" fontSize={11} tickLine={false} />
-                        <YAxis dataKey="city" type="category" stroke="#475569" fontSize={12} tickLine={false} width={80} />
-                        <Tooltip
-                          contentStyle={{
-                            backgroundColor: '#ffffff',
-                            borderRadius: '8px',
-                            border: '1px solid #e2e8f0',
-                          }}
-                        />
-                        <Bar dataKey="count" name="Users" fill="#0056A2" radius={[0, 6, 6, 0]} />
-                      </BarChart>
-                    </ResponsiveContainer>
+                    {(analytics?.cityStats || []).length === 0 ? (
+                      <div className="autocare-admin-state-text" style={{ padding: '40px 0', textAlign: 'center' }}>
+                        No geographic data available yet.
+                      </div>
+                    ) : (
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart
+                          data={analytics?.cityStats || []}
+                          layout="vertical"
+                          margin={{ top: 5, right: 30, left: 30, bottom: 5 }}
+                        >
+                          <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" horizontal={false} />
+                          <XAxis type="number" stroke="#64748b" fontSize={11} tickLine={false} />
+                          <YAxis dataKey="city" type="category" stroke="#475569" fontSize={12} tickLine={false} width={80} />
+                          <Tooltip
+                            contentStyle={{
+                              backgroundColor: '#ffffff',
+                              borderRadius: '8px',
+                              border: '1px solid #e2e8f0',
+                            }}
+                          />
+                          <Bar dataKey="count" name="Users" fill="#0056A2" radius={[0, 6, 6, 0]} />
+                        </BarChart>
+                      </ResponsiveContainer>
+                    )}
                   </div>
                 </div>
 
@@ -1220,32 +1327,38 @@ export const AdminUserManagementPage: React.FC = () => {
                     </div>
                   </div>
                   <div className="autocare-chart-body" style={{ height: 260 }}>
-                    <ResponsiveContainer width="100%" height="100%">
-                      <PieChart>
-                        <Pie
-                          data={MOCK_VEHICLE_OWNERSHIP_DISTRIBUTION}
-                          cx="50%"
-                          cy="50%"
-                          innerRadius={50}
-                          outerRadius={85}
-                          paddingAngle={5}
-                          dataKey="value"
-                        >
-                          {MOCK_VEHICLE_OWNERSHIP_DISTRIBUTION.map((entry, index) => (
-                            <Cell key={`veh-cell-${index}`} fill={entry.color} />
-                          ))}
-                        </Pie>
-                        <Tooltip
-                          formatter={(value) => [`${value}% of owners`, 'Share']}
-                          contentStyle={{
-                            backgroundColor: '#ffffff',
-                            borderRadius: '8px',
-                            border: '1px solid #e2e8f0',
-                          }}
-                        />
-                        <Legend verticalAlign="bottom" height={36} />
-                      </PieChart>
-                    </ResponsiveContainer>
+                    {vehicleOwnershipData.length === 0 ? (
+                      <div className="autocare-admin-state-text" style={{ padding: '40px 0', textAlign: 'center' }}>
+                        No owner vehicle density data available yet.
+                      </div>
+                    ) : (
+                      <ResponsiveContainer width="100%" height="100%">
+                        <PieChart>
+                          <Pie
+                            data={vehicleOwnershipData}
+                            cx="50%"
+                            cy="50%"
+                            innerRadius={50}
+                            outerRadius={85}
+                            paddingAngle={5}
+                            dataKey="value"
+                          >
+                            {vehicleOwnershipData.map((entry, index) => (
+                              <Cell key={`veh-cell-${index}`} fill={entry.color} />
+                            ))}
+                          </Pie>
+                          <Tooltip
+                            formatter={(value) => [`${value}% of owners`, 'Share']}
+                            contentStyle={{
+                              backgroundColor: '#ffffff',
+                              borderRadius: '8px',
+                              border: '1px solid #e2e8f0',
+                            }}
+                          />
+                          <Legend verticalAlign="bottom" height={36} />
+                        </PieChart>
+                      </ResponsiveContainer>
+                    )}
                   </div>
                 </div>
               </div>
@@ -1310,7 +1423,7 @@ export const AdminUserManagementPage: React.FC = () => {
                     <div className="autocare-detail-item">
                       <span className="autocare-detail-label">Location / City</span>
                       <span className="autocare-detail-value">
-                        {selectedUser.city || 'Colombo'}, {selectedUser.country || 'Sri Lanka'}
+                        {[selectedUser.city, selectedUser.country].filter(Boolean).join(', ') || 'Not specified'}
                       </span>
                     </div>
 
@@ -1323,7 +1436,7 @@ export const AdminUserManagementPage: React.FC = () => {
                               month: 'long',
                               year: 'numeric',
                             })
-                          : 'May 2026'}
+                          : 'N/A'}
                       </span>
                     </div>
 
@@ -1344,33 +1457,19 @@ export const AdminUserManagementPage: React.FC = () => {
                     )}
                   </div>
 
-                  {/* Registered Vehicles Section for Owner */}
+                  {/* Registered Vehicles Summary for Owner */}
                   {selectedUser.role === 'owner' && (
                     <div className="autocare-vehicles-section">
                       <h3 className="autocare-section-heading">
-                        <Car size={16} /> Registered Vehicles in Digital Passport ({MOCK_DUMMY_VEHICLES_MAP[selectedUser._id]?.length || 1})
+                        <Car size={16} /> Registered Vehicles in Digital Passport ({selectedUser.vehicleCount ?? 0})
                       </h3>
-                      <div className="autocare-vehicles-list">
-                        {(MOCK_DUMMY_VEHICLES_MAP[selectedUser._id] || [
-                          {
-                            plate: 'WP CAB-8899',
-                            model: 'Toyota Prius Hybrid 1.8L',
-                            year: 2021,
-                            vin: '1HGCR2F83HA998877',
-                          },
-                        ]).map((veh, idx) => (
-                          <div key={idx} className="autocare-vehicle-card-mini">
-                            <div className="autocare-veh-plate-badge">{veh.plate}</div>
-                            <div className="autocare-veh-meta">
-                              <span className="autocare-veh-title">{veh.model}</span>
-                              <span className="autocare-veh-sub">
-                                Year: {veh.year} ?" VIN: <code className="font-mono">{veh.vin}</code>
-                              </span>
-                            </div>
-                            <span className="autocare-status-badge status-active">Verified</span>
-                          </div>
-                        ))}
-                      </div>
+                      <p className="autocare-modal-p" style={{ margin: '8px 0 0 0', color: '#64748b' }}>
+                        {(selectedUser.vehicleCount ?? 0) > 0
+                          ? `This owner currently has ${selectedUser.vehicleCount} registered vehicle${
+                              selectedUser.vehicleCount === 1 ? '' : 's'
+                            } linked to their Digital Passport.`
+                          : 'No vehicles registered under this owner account yet.'}
+                      </p>
                     </div>
                   )}
 
@@ -1542,17 +1641,34 @@ export const AdminUserManagementPage: React.FC = () => {
 
                       <div className="autocare-form-field full-span">
                         <label htmlFor="input-pwd" className="autocare-label">
-                          Temporary Password
+                          Initial Password <span className="text-danger">*</span>
                         </label>
-                        <input
-                          id="input-pwd"
-                          type="text"
-                          value={newUserForm.password}
-                          onChange={(e) => setNewUserForm({ ...newUserForm, password: e.target.value })}
-                          className="autocare-text-input font-mono"
-                        />
+                        <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                          <input
+                            id="input-pwd"
+                            type={showPassword ? 'text' : 'password'}
+                            required
+                            minLength={8}
+                            autoComplete="new-password"
+                            placeholder="Enter initial password (min. 8 characters)"
+                            value={newUserForm.password}
+                            onChange={(e) => setNewUserForm({ ...newUserForm, password: e.target.value })}
+                            className="autocare-text-input font-mono"
+                            style={{ flex: 1 }}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowPassword((prev) => !prev)}
+                            className="autocare-admin-btn autocare-admin-btn-secondary"
+                            aria-label={showPassword ? 'Hide password' : 'Show password'}
+                            style={{ whiteSpace: 'nowrap' }}
+                          >
+                            {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                            <span>{showPassword ? 'Hide' : 'Show'}</span>
+                          </button>
+                        </div>
                         <span className="autocare-field-hint">
-                          The user can change this password after their initial login.
+                          Set a strong initial password. The user can change it after their first login.
                         </span>
                       </div>
                     </div>

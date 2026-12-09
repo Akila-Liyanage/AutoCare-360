@@ -99,3 +99,119 @@ export const dispatchSessionExpiredEvent = (): void => {
   if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
   window.dispatchEvent(new CustomEvent(AUTH_SESSION_EXPIRED_EVENT));
 };
+
+export type AppUserRole = 'owner' | 'garage' | 'admin';
+
+export interface ReturnLocationLike {
+  pathname?: string;
+  search?: string;
+  hash?: string;
+}
+
+const AUTH_FLOW_ROUTES = new Set([
+  '/login',
+  '/register',
+  '/forgot-password',
+  '/verify-code',
+  '/reset-password',
+]);
+
+const OWNER_ROUTE_PREFIXES = [
+  '/vehicles',
+  '/service-history',
+  '/services',
+  '/notifications',
+  '/expenses',
+  '/sharing',
+  '/profile',
+];
+
+export const getDefaultRoleRoute = (role: AppUserRole, status?: string): string => {
+  if (role === 'admin') {
+    return '/admin/dashboard';
+  }
+  if (role === 'garage') {
+    return status === 'pending' ? '/garage/verification-pending' : '/garage/dashboard';
+  }
+  return '/vehicles';
+};
+
+export const isRouteAllowedForRole = (
+  pathname: string,
+  role: AppUserRole,
+  status?: string
+): boolean => {
+  const clean = pathname.split('?')[0].split('#')[0].replace(/\/+$/, '') || '/';
+  if (AUTH_FLOW_ROUTES.has(clean)) {
+    return false;
+  }
+
+  if (role === 'admin') {
+    return clean === '/admin' || clean.startsWith('/admin/');
+  }
+
+  if (role === 'garage') {
+    if (status === 'pending') {
+      return clean === '/garage/verification-pending';
+    }
+    if (clean === '/garage/verification-pending') {
+      return false;
+    }
+    return clean === '/garage' || clean.startsWith('/garage/');
+  }
+
+  // Vehicle Owner role
+  return OWNER_ROUTE_PREFIXES.some((prefix) => clean === prefix || clean.startsWith(`${prefix}/`));
+};
+
+/**
+ * Resolves a safe, internal, role-compatible post-login destination from React Router's
+ * location.state.from. Strictly blocks open redirects (external URLs, protocol-relative //,
+ * backslashes, or non-HTTP schemes) and role-incompatible routes.
+ */
+export const resolvePostLoginRedirect = (
+  from: string | ReturnLocationLike | null | undefined,
+  role: AppUserRole,
+  status?: string
+): string => {
+  const fallback = getDefaultRoleRoute(role, status);
+  if (!from) {
+    return fallback;
+  }
+
+  let candidate = '';
+  if (typeof from === 'string') {
+    candidate = from.trim();
+  } else if (typeof from === 'object' && typeof from.pathname === 'string') {
+    const pathname = from.pathname.trim();
+    const search = typeof from.search === 'string' ? from.search : '';
+    const hash = typeof from.hash === 'string' ? from.hash : '';
+    candidate = `${pathname}${search}${hash}`;
+  }
+
+  // Must start with a single leading slash (block http://, https://, javascript:, //evil.com, /\evil.com)
+  if (
+    !candidate ||
+    !candidate.startsWith('/') ||
+    candidate.startsWith('//') ||
+    candidate.includes('\\') ||
+    /[\r\n]/.test(candidate)
+  ) {
+    return fallback;
+  }
+
+  try {
+    const parsed = new URL(candidate, 'https://autocare.local');
+    if (parsed.origin !== 'https://autocare.local') {
+      return fallback;
+    }
+
+    if (!isRouteAllowedForRole(parsed.pathname, role, status)) {
+      return fallback;
+    }
+
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return fallback;
+  }
+};

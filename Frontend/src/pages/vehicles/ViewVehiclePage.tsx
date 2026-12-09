@@ -120,15 +120,28 @@ export const ViewVehiclePage: React.FC = () => {
   const [quotations, setQuotations] = useState<VehicleQuotationItem[]>([]);
   const [selectedQuotation, setSelectedQuotation] = useState<VehicleQuotationItem | null>(null);
   const [isQuotationActionLoading, setIsQuotationActionLoading] = useState<boolean>(false);
+  const [quotationFeedback, setQuotationFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
 
   const handleAcceptQuotation = async (quotationId: string) => {
     setIsQuotationActionLoading(true);
+    setQuotationFeedback(null);
     try {
       await api.patch(`/vehicles/quotations/${quotationId}/status`, { status: 'accepted' });
       setSelectedQuotation((prev) => prev ? { ...prev, status: 'accepted' } : null);
       setQuotations((prev) => prev.map((q) => q._id === quotationId ? { ...q, status: 'accepted' } : q));
-    } catch {
-      alert('Failed to accept quotation. Please try again.');
+      setQuotationFeedback({
+        type: 'success',
+        message: 'Quotation accepted. The garage partner has been notified.',
+      });
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Failed to accept quotation. Please try again.';
+      setQuotationFeedback({ type: 'error', message: msg });
     } finally {
       setIsQuotationActionLoading(false);
     }
@@ -137,12 +150,21 @@ export const ViewVehiclePage: React.FC = () => {
   const handleDeclineQuotation = async (quotationId: string) => {
     if (!window.confirm('Are you sure you want to decline this quotation?')) return;
     setIsQuotationActionLoading(true);
+    setQuotationFeedback(null);
     try {
       await api.patch(`/vehicles/quotations/${quotationId}/status`, { status: 'declined' });
       setSelectedQuotation((prev) => prev ? { ...prev, status: 'declined' } : null);
       setQuotations((prev) => prev.map((q) => q._id === quotationId ? { ...q, status: 'declined' } : q));
-    } catch {
-      alert('Failed to decline quotation.');
+      setQuotationFeedback({
+        type: 'success',
+        message: 'Quotation declined.',
+      });
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Failed to decline quotation. Please try again.';
+      setQuotationFeedback({ type: 'error', message: msg });
     } finally {
       setIsQuotationActionLoading(false);
     }
@@ -230,11 +252,11 @@ export const ViewVehiclePage: React.FC = () => {
     setEditColor(vehicle.color || '');
     setEditTransmission(vehicle.transmission || 'Automatic');
     setEditStatus(vehicle.status || 'Active');
-    setEditInsuranceExpiry(vehicle.insuranceExpiryDate ? vehicle.insuranceExpiryDate.slice(0, 10) : '2026-11-15');
-    setEditInsuranceCompany(vehicle.insuranceCompany || 'Ceylinco General Insurance');
-    setEditRevenueLicenseExpiry(vehicle.revenueLicenseExpiryDate ? vehicle.revenueLicenseExpiryDate.slice(0, 10) : '2026-11-20');
-    setEditEmissionTestExpiry(vehicle.emissionTestExpiryDate ? vehicle.emissionTestExpiryDate.slice(0, 10) : '2026-11-10');
-    setEditEmissionTestCompany(vehicle.emissionTestCompany || 'DriveGreen (CleanCo)');
+    setEditInsuranceExpiry(vehicle.insuranceExpiryDate ? vehicle.insuranceExpiryDate.slice(0, 10) : '');
+    setEditInsuranceCompany(vehicle.insuranceCompany || '');
+    setEditRevenueLicenseExpiry(vehicle.revenueLicenseExpiryDate ? vehicle.revenueLicenseExpiryDate.slice(0, 10) : '');
+    setEditEmissionTestExpiry(vehicle.emissionTestExpiryDate ? vehicle.emissionTestExpiryDate.slice(0, 10) : '');
+    setEditEmissionTestCompany(vehicle.emissionTestCompany || '');
     setEditImageFile(null);
     setEditImagePreview(vehicle.imageUrl ? resolveImageUrl(vehicle.imageUrl) || null : null);
     setRemoveCurrentImage(false);
@@ -293,18 +315,19 @@ export const ViewVehiclePage: React.FC = () => {
     }, 4500);
   };
 
-  // Format date helper: "15 May 2026"
+  // Format date helper
   const formatDate = (dateStr?: string | null): string => {
-    if (!dateStr) return '15 May 2026';
+    if (!dateStr) return 'Not recorded';
     try {
       const d = new Date(dateStr);
+      if (Number.isNaN(d.getTime())) return 'Not recorded';
       return d.toLocaleDateString('en-GB', {
         day: '2-digit',
         month: 'short',
         year: 'numeric',
       });
     } catch {
-      return '15 May 2026';
+      return 'Not recorded';
     }
   };
 
@@ -435,7 +458,7 @@ export const ViewVehiclePage: React.FC = () => {
       <tr>
         <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;font-size:13px;color:#334155;">${formatDate(r.serviceDate)}</td>
         <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;font-size:13px;font-weight:600;color:#0f172a;">${r.serviceType || 'Routine Maintenance'}</td>
-        <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;font-size:13px;color:#0056A2;font-weight:600;">${r.garageName || 'Perera Auto Works (Pvt) Ltd'}</td>
+        <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;font-size:13px;color:#0056A2;font-weight:600;">${r.garageName || 'Verified Workshop'}</td>
         <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;font-size:13px;color:#475569;">${r.mileage ? r.mileage.toLocaleString() + ' km' : 'N/A'}</td>
         <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;font-size:13px;color:#10b981;font-weight:700;">LKR ${(r.totalCost || 0).toLocaleString()}</td>
         <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;font-size:12px;color:#059669;"><span style="background:#ecfdf5;padding:3px 8px;border-radius:999px;font-weight:700;">✓ Verified</span></td>
@@ -814,9 +837,9 @@ export const ViewVehiclePage: React.FC = () => {
 
           {/* 3. Success State: Real Vehicle Data & Figma Layout */}
           {!loading && !error && vehicle && (() => {
-            const insDays = getDaysUntil(vehicle.insuranceExpiryDate || '2026-11-15');
-            const revDays = getDaysUntil(vehicle.revenueLicenseExpiryDate || '2026-11-20');
-            const emiDays = getDaysUntil(vehicle.emissionTestExpiryDate || '2026-11-10');
+            const insDays = getDaysUntil(vehicle.insuranceExpiryDate);
+            const revDays = getDaysUntil(vehicle.revenueLicenseExpiryDate);
+            const emiDays = getDaysUntil(vehicle.emissionTestExpiryDate);
 
             const urgentItems: string[] = [];
             if (insDays !== null && insDays <= 20) {
@@ -1192,10 +1215,10 @@ export const ViewVehiclePage: React.FC = () => {
                         })()}
                       </div>
                       <div style={{ fontSize: '15px', fontWeight: 700, color: '#0f172a', marginBottom: '4px' }}>
-                        {vehicle.insuranceCompany || 'Ceylinco General Insurance'}
+                        {vehicle.insuranceCompany || 'Not recorded'}
                       </div>
                       <div style={{ fontSize: '12.5px', color: '#475569' }}>
-                        Expiry: <strong>{formatDate(vehicle.insuranceExpiryDate || '2026-11-15T00:00:00.000Z')}</strong>
+                        Expiry: <strong>{formatDate(vehicle.insuranceExpiryDate)}</strong>
                       </div>
                     </div>
                     <div style={{ marginTop: '12px', fontSize: '11.5px', color: '#64748b' }}>
@@ -1239,10 +1262,10 @@ export const ViewVehiclePage: React.FC = () => {
                         })()}
                       </div>
                       <div style={{ fontSize: '15px', fontWeight: 700, color: '#0f172a', marginBottom: '4px' }}>
-                        {vehicle.registrationJurisdiction || 'Western Province (DMT)'}
+                        {vehicle.registrationJurisdiction || 'Not recorded'}
                       </div>
                       <div style={{ fontSize: '12.5px', color: '#475569' }}>
-                        Expiry: <strong>{formatDate(vehicle.revenueLicenseExpiryDate || '2026-11-20T00:00:00.000Z')}</strong>
+                        Expiry: <strong>{formatDate(vehicle.revenueLicenseExpiryDate)}</strong>
                       </div>
                     </div>
                     <div style={{ marginTop: '12px', fontSize: '11.5px', color: '#64748b' }}>
@@ -1286,10 +1309,10 @@ export const ViewVehiclePage: React.FC = () => {
                         })()}
                       </div>
                       <div style={{ fontSize: '15px', fontWeight: 700, color: '#0f172a', marginBottom: '4px' }}>
-                        {vehicle.emissionTestCompany || 'DriveGreen (CleanCo) / Laugfs Eco'}
+                        {vehicle.emissionTestCompany || 'Not recorded'}
                       </div>
                       <div style={{ fontSize: '12.5px', color: '#475569' }}>
-                        Expiry: <strong>{formatDate(vehicle.emissionTestExpiryDate || '2026-11-10T00:00:00.000Z')}</strong>
+                        Expiry: <strong>{formatDate(vehicle.emissionTestExpiryDate)}</strong>
                       </div>
                     </div>
                     <div style={{ marginTop: '12px', fontSize: '11.5px', color: '#64748b' }}>
@@ -1702,7 +1725,7 @@ export const ViewVehiclePage: React.FC = () => {
                               {q.quotationNumber}
                             </strong>
                             <div style={{ fontSize: '12px', color: '#64748B' }}>
-                              Garage: <strong>{q.garageId?.displayName || q.garageId?.fullName || 'Perera Auto Works'}</strong>
+                              Garage: <strong>{q.garageId?.displayName || q.garageId?.fullName || 'Verified Workshop'}</strong>
                             </div>
                           </div>
                           <span
@@ -2129,12 +2152,15 @@ export const ViewVehiclePage: React.FC = () => {
                   Quotation Details: {selectedQuotation.quotationNumber}
                 </h3>
                 <span style={{ fontSize: '12px', color: '#64748B' }}>
-                  Issued by {selectedQuotation.garageId?.displayName || selectedQuotation.garageId?.fullName || 'Perera Auto Works'}
+                  Issued by {selectedQuotation.garageId?.displayName || selectedQuotation.garageId?.fullName || 'Verified Workshop'}
                 </span>
               </div>
               <button
                 type="button"
-                onClick={() => setSelectedQuotation(null)}
+                onClick={() => {
+                  setSelectedQuotation(null);
+                  setQuotationFeedback(null);
+                }}
                 style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#64748B' }}
               >
                 <X size={20} />
@@ -2142,6 +2168,22 @@ export const ViewVehiclePage: React.FC = () => {
             </div>
 
             <div style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+              {quotationFeedback && (
+                <div
+                  role="alert"
+                  style={{
+                    padding: '10px 14px',
+                    borderRadius: '8px',
+                    fontSize: '13px',
+                    fontWeight: 500,
+                    background: quotationFeedback.type === 'success' ? '#F0FDF4' : '#FEF2F2',
+                    border: `1px solid ${quotationFeedback.type === 'success' ? '#BBF7D0' : '#FECACA'}`,
+                    color: quotationFeedback.type === 'success' ? '#166534' : '#991B1B',
+                  }}
+                >
+                  {quotationFeedback.message}
+                </div>
+              )}
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
                 <div style={{ background: '#F8FAFC', padding: '10px 14px', borderRadius: '8px' }}>
                   <span style={{ fontSize: '11px', color: '#64748B', textTransform: 'uppercase' }}>Valid Until</span>

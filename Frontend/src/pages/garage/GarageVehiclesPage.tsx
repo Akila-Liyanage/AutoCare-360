@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { Search, Plus, Car, ArrowRight, Info } from 'lucide-react';
 import GarageLayout from '../../components/layout/GarageLayout';
 import api from '../../services/api';
+import { useAuth } from '../../hooks/useAuth';
 import '../../styles/garage-dashboard.css';
 
 interface ApiGarageVehicle {
@@ -43,6 +44,8 @@ interface VehicleStats {
 }
 
 export const GarageVehiclesPage: React.FC = () => {
+  const { user } = useAuth();
+  const workshopLabel = user?.displayName || user?.fullName || 'Workshop Registry';
   const navigate = useNavigate();
   const [vehicles, setVehicles] = useState<ApiGarageVehicle[]>([]);
   const [stats, setStats] = useState<VehicleStats>({
@@ -312,7 +315,7 @@ export const GarageVehiclesPage: React.FC = () => {
               All vehicles
             </h2>
             <p style={{ margin: 0, fontSize: '12.5px', color: '#64748B' }}>
-              {vehicles.length} vehicles · Perera Auto Works
+              {vehicles.length} vehicles · {workshopLabel}
             </p>
           </div>
 
@@ -477,10 +480,10 @@ export const GarageVehiclesPage: React.FC = () => {
                         month: 'short',
                         year: 'numeric',
                       })
-                    : '12 Sep 2026';
+                    : 'Not recorded';
 
                   const latestServiceDesc =
-                    vehicle.latestService?.serviceType || 'Routine maintenance & inspection';
+                    vehicle.latestService?.serviceType || 'No service records yet';
 
                   return (
                     <tr
@@ -593,7 +596,7 @@ export const GarageVehiclesPage: React.FC = () => {
           </table>
         </div>
 
-        {/* Pagination bar */}
+        {/* Results count summary (no fake disabled pagination) */}
         <div
           style={{
             display: 'flex',
@@ -609,41 +612,8 @@ export const GarageVehiclesPage: React.FC = () => {
           }}
         >
           <span>
-            Showing 1-{filteredVehicles.length} of {vehicles.length} vehicles
+            Showing {filteredVehicles.length} of {vehicles.length} associated vehicles
           </span>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <button
-              type="button"
-              disabled
-              style={{
-                background: '#F8FAFC',
-                border: '1px solid #E2E8F0',
-                borderRadius: '6px',
-                padding: '5px 12px',
-                color: '#94A3B8',
-                fontSize: '12px',
-                cursor: 'not-allowed',
-              }}
-            >
-              Previous
-            </button>
-            <span style={{ fontWeight: 600, color: '#0A1128' }}>Page 1 of 1</span>
-            <button
-              type="button"
-              disabled
-              style={{
-                background: '#F8FAFC',
-                border: '1px solid #E2E8F0',
-                borderRadius: '6px',
-                padding: '5px 12px',
-                color: '#94A3B8',
-                fontSize: '12px',
-                cursor: 'not-allowed',
-              }}
-            >
-              Next
-            </button>
-          </div>
         </div>
 
         {/* Informational Guidance Notice */}

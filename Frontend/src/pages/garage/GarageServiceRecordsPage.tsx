@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Plus, Wrench, Search } from 'lucide-react';
+import { Plus, Wrench, Search, AlertCircle } from 'lucide-react';
 import GarageLayout from '../../components/layout/GarageLayout';
 import ServiceRecordDetailsModal, { type ServiceRecordDetailData } from '../../components/modals/ServiceRecordDetailsModal';
 import api from '../../services/api';
@@ -25,6 +25,7 @@ export const GarageServiceRecordsPage: React.FC = () => {
   const navigate = useNavigate();
   const [records, setRecords] = useState<ApiRecord[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedRecord, setSelectedRecord] = useState<ServiceRecordDetailData | null>(null);
 
@@ -33,11 +34,21 @@ export const GarageServiceRecordsPage: React.FC = () => {
     const fetchRecords = async () => {
       try {
         const res = await api.get('/garage/my-records');
-        if (isMounted && res.data?.data?.records && Array.isArray(res.data.data.records)) {
-          setRecords(res.data.data.records);
+        if (isMounted) {
+          setErrorMessage(null);
+          if (res.data?.data?.records && Array.isArray(res.data.data.records)) {
+            setRecords(res.data.data.records);
+          }
         }
-      } catch {
-        if (isMounted) setRecords([]);
+      } catch (err: unknown) {
+        if (isMounted) {
+          setRecords([]);
+          const msg =
+            err instanceof Error
+              ? err.message
+              : 'Unable to load garage service records. Please refresh and try again.';
+          setErrorMessage(msg);
+        }
       } finally {
         if (isMounted) setLoading(false);
       }
@@ -77,6 +88,27 @@ export const GarageServiceRecordsPage: React.FC = () => {
           <span>Add Service Entry</span>
         </button>
       </div>
+
+      {errorMessage && (
+        <div
+          role="alert"
+          style={{
+            marginTop: '16px',
+            padding: '12px 16px',
+            borderRadius: '8px',
+            border: '1px solid #FECACA',
+            background: '#FEF2F2',
+            color: '#991B1B',
+            fontSize: '13px',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px',
+          }}
+        >
+          <AlertCircle size={16} style={{ flexShrink: 0 }} />
+          <span>{errorMessage}</span>
+        </div>
+      )}
 
       {records.length > 0 ? (
         <div style={{ marginTop: '20px' }}>
@@ -204,7 +236,7 @@ export const GarageServiceRecordsPage: React.FC = () => {
           <p style={{ color: '#64748b', fontSize: '14px', maxWidth: '460px', margin: '0 auto 20px auto' }}>
             {loading
               ? 'Loading service records...'
-              : 'All dummy service records have been removed. Create a new service entry to start publishing verified records.'}
+              : 'No service records found. Create a new service entry to start publishing verified records.'}
           </p>
           <button
             type="button"

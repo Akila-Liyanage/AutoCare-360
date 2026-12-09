@@ -3,6 +3,7 @@ import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import AuthProvider from './context/AuthContext';
 import OwnerProtectedRoute from './components/auth/OwnerProtectedRoute';
 import GarageProtectedRoute from './components/auth/GarageProtectedRoute';
+import PendingGarageProtectedRoute from './components/auth/PendingGarageProtectedRoute';
 import HomePage from './pages/home/HomePage';
 import LoginPage from './pages/auth/LoginPage';
 import RegisterPage from './pages/auth/RegisterPage';
@@ -71,8 +72,10 @@ export const App: React.FC = () => {
           <Route path="/shared/:token" element={<BuyerSharedRecordViewPage />} />
           <Route path="/verify/qr" element={<BuyerSharedRecordViewPage />} />
 
-          {/* Garage Accreditation Review Screen */}
-          <Route path="/garage/verification-pending" element={<GarageVerificationPendingPage />} />
+          {/* Garage Accreditation Review Screen (Pending Garage Only) */}
+          <Route element={<PendingGarageProtectedRoute />}>
+            <Route path="/garage/verification-pending" element={<GarageVerificationPendingPage />} />
+          </Route>
 
           {/* Vehicle Owner Workspace (OwnerProtectedRoute Guarded) */}
           <Route element={<OwnerProtectedRoute />}>

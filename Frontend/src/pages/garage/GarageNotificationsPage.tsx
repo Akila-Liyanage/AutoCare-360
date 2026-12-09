@@ -61,6 +61,7 @@ export const GarageNotificationsPage: React.FC = () => {
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [isUpdating, setIsUpdating] = useState<boolean>(false);
 
   const fetchNotifications = useCallback(async () => {
@@ -107,6 +108,7 @@ export const GarageNotificationsPage: React.FC = () => {
   }, []);
 
   const handleToggleRead = async (id: string, currentRead: boolean) => {
+    setActionError(null);
     try {
       if (currentRead) {
         await markNotificationUnread(id);
@@ -117,16 +119,25 @@ export const GarageNotificationsPage: React.FC = () => {
         prev.map((n) => (n.id === id ? { ...n, read: !currentRead } : n))
       );
     } catch (err: unknown) {
-      console.error('Failed to update notification status:', err);
+      setActionError(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Unable to update notification status. Please try again.'
+      );
     }
   };
 
   const handleDismiss = async (id: string) => {
+    setActionError(null);
     try {
       await dismissNotification(id);
       setNotifications((prev) => prev.filter((n) => n.id !== id));
     } catch (err: unknown) {
-      console.error('Failed to dismiss notification:', err);
+      setActionError(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Unable to dismiss notification. Please try again.'
+      );
     }
   };
 
@@ -134,12 +145,17 @@ export const GarageNotificationsPage: React.FC = () => {
     const unread = notifications.filter((n) => !n.read);
     if (unread.length === 0) return;
 
+    setActionError(null);
     try {
       setIsUpdating(true);
       await Promise.all(unread.map((n) => markNotificationRead(n.id)));
       setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
     } catch (err: unknown) {
-      console.error('Failed to mark all as read:', err);
+      setActionError(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Unable to mark all notifications as read. Please try again.'
+      );
     } finally {
       setIsUpdating(false);
     }
@@ -204,6 +220,23 @@ export const GarageNotificationsPage: React.FC = () => {
           {isUpdating ? 'Marking...' : 'Mark all as read'}
         </button>
       </div>
+
+      {actionError && (
+        <div
+          role="alert"
+          style={{
+            marginBottom: '14px',
+            padding: '10px 14px',
+            borderRadius: '8px',
+            border: '1px solid #FECACA',
+            background: '#FEF2F2',
+            color: '#991B1B',
+            fontSize: '13px',
+          }}
+        >
+          {actionError}
+        </div>
+      )}
 
       {/* Notifications List */}
       <section

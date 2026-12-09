@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   Lock,
   Plus,
@@ -14,7 +14,7 @@ import {
   Car,
   User,
   Calendar,
-  Check,
+  Send,
   X,
 } from 'lucide-react';
 import GarageLayout from '../../components/layout/GarageLayout';
@@ -50,7 +50,7 @@ interface QuotationItem {
   }>;
   totalAmount: number;
   validUntil: string;
-  status: 'draft' | 'sent' | 'accepted' | 'declined' | 'expired';
+  status: 'draft' | 'sent' | 'accepted' | 'declined' | 'expired' | 'cancelled';
   notes?: string;
   createdAt: string;
 }
@@ -86,6 +86,7 @@ export const GenerateQuotationPage: React.FC = () => {
   ]);
 
   const [vehiclesList, setVehiclesList] = useState<GarageVehicleOption[]>([]);
+  const [vehiclesLoadError, setVehiclesLoadError] = useState<string | null>(null);
   const [quotationsList, setQuotationsList] = useState<QuotationItem[]>([]);
   const [loadingQuotations, setLoadingQuotations] = useState<boolean>(true);
   const [statusFilter, setStatusFilter] = useState<string>('all');
@@ -107,39 +108,56 @@ export const GenerateQuotationPage: React.FC = () => {
       const list = res.data?.data?.quotations || [];
       setQuotationsList(list);
     } catch (err: unknown) {
-      const errObj = err as { message?: string };
-      console.warn('Could not fetch garage quotations:', errObj?.message);
+      const errObj = err as { response?: { data?: { message?: string } }; message?: string };
+      const msg =
+        errObj?.response?.data?.message ||
+        'Could not refresh garage quotations. Please try again.';
+      setFeedback({ type: 'error', msg });
     } finally {
       setLoadingQuotations(false);
     }
   }, []);
 
+  // Load customer vehicles and quotations once on mount (local filtering on input)
   useEffect(() => {
     let isMounted = true;
     const loadInitialData = async () => {
+      setVehiclesLoadError(null);
       try {
         const [vRes, qRes] = await Promise.allSettled([
-          api.get('/garage/vehicles'),
+          api.get('/garage/customer-vehicles'),
           api.get('/garage/quotations'),
         ]);
 
         if (!isMounted) return;
 
         if (vRes.status === 'fulfilled') {
-          const list: GarageVehicleOption[] = vRes.value.data?.data?.vehicles || [];
+          const payload = vRes.value.data;
+          const list: GarageVehicleOption[] =
+            (Array.isArray(payload?.data) && payload.data) ||
+            (Array.isArray(payload?.vehicles) && payload.vehicles) ||
+            (Array.isArray(payload?.data?.vehicles) && payload.data.vehicles) ||
+            [];
           setVehiclesList(list);
-          if (list.length > 0 && !vehicleReg) {
+          if (list.length > 0) {
             setSelectedVehicleId(list[0]._id || '');
             setVehicleReg(list[0].registrationNumber || '');
             if (list[0].ownerId?.fullName) {
               setCustomerName(list[0].ownerId.fullName);
             }
           }
+        } else {
+          setVehiclesLoadError('Could not load registered customer vehicles.');
         }
 
         if (qRes.status === 'fulfilled') {
           const list = qRes.value.data?.data?.quotations || [];
           setQuotationsList(list);
+        } else {
+          setFeedback({
+            type: 'error',
+            msg: 'Could not load existing quotations. Please refresh to retry.',
+          });
         }
       } finally {
         if (isMounted) {
@@ -152,18 +170,33 @@ export const GenerateQuotationPage: React.FC = () => {
     return () => {
       isMounted = false;
     };
-  }, [vehicleReg]);
+  }, []);
+
+  // Filter customer vehicles locally without triggering network requests per keystroke
+  const filteredVehicleOptions = useMemo(() => {
+    const q = vehicleReg.trim().toLowerCase();
+    if (!q) return vehiclesList;
+    return vehiclesList.filter((v) => {
+      const reg = (v.registrationNumber || '').toLowerCase();
+      const makeModel = `${v.manufacturer || ''} ${v.model || ''}`.toLowerCase();
+      const owner = (v.ownerId?.fullName || '').toLowerCase();
+      return reg.includes(q) || makeModel.includes(q) || owner.includes(q);
+    });
+  }, [vehiclesList, vehicleReg]);
 
   const handleSelectVehicle = (reg: string) => {
     setVehicleReg(reg);
+    const normalized = reg.trim().toLowerCase();
     const found = vehiclesList.find(
-      (v) => (v.registrationNumber || '').toLowerCase() === reg.toLowerCase()
+      (v) => (v.registrationNumber || '').trim().toLowerCase() === normalized
     );
     if (found) {
       setSelectedVehicleId(found._id || '');
       if (found.ownerId?.fullName) {
         setCustomerName(found.ownerId.fullName);
       }
+    } else {
+      setSelectedVehicleId('');
     }
   };
 
@@ -246,8 +279,9 @@ export const GenerateQuotationPage: React.FC = () => {
 
   const handleUpdateQuotationStatus = async (
     quotationId: string,
-    newStatus: 'accepted' | 'declined' | 'sent'
+    newStatus: 'draft' | 'sent' | 'cancelled' | 'expired'
   ) => {
+    setFeedback(null);
     try {
       await api.patch(`/garage/quotations/${quotationId}/status`, { status: newStatus });
       setQuotationsList((prev) =>
@@ -258,10 +292,14 @@ export const GenerateQuotationPage: React.FC = () => {
       }
       setFeedback({
         type: 'success',
-        msg: `Quotation status updated to ${newStatus.toUpperCase()}!`,
+        msg: `Quotation status updated to ${newStatus.toUpperCase()}.`,
       });
-    } catch {
-      alert('Failed to update quotation status.');
+    } catch (err: unknown) {
+      const errObj = err as { response?: { data?: { message?: string } }; message?: string };
+      const errorMsg =
+        errObj?.response?.data?.message ||
+        'Failed to update quotation status. Please try again.';
+      setFeedback({ type: 'error', msg: errorMsg });
     }
   };
 
@@ -348,6 +386,46 @@ export const GenerateQuotationPage: React.FC = () => {
           >
             <Clock size={13} />
             Pending Owner Approval
+          </span>
+        );
+      case 'cancelled':
+        return (
+          <span
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '5px',
+              padding: '4px 10px',
+              borderRadius: '999px',
+              fontSize: '12px',
+              fontWeight: 700,
+              background: '#F1F5F9',
+              color: '#64748B',
+              border: '1px solid #CBD5E1',
+            }}
+          >
+            <XCircle size={13} />
+            Cancelled
+          </span>
+        );
+      case 'expired':
+        return (
+          <span
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '5px',
+              padding: '4px 10px',
+              borderRadius: '999px',
+              fontSize: '12px',
+              fontWeight: 700,
+              background: '#FEF3C7',
+              color: '#92400E',
+              border: '1px solid #FDE68A',
+            }}
+          >
+            <Clock size={13} />
+            Expired
           </span>
         );
       case 'draft':
@@ -523,7 +601,7 @@ export const GenerateQuotationPage: React.FC = () => {
                 </label>
                 <input
                   type="text"
-                  placeholder="e.g. Chathura Perera"
+                  placeholder="Enter customer full name"
                   value={customerName}
                   onChange={(e) => setCustomerName(e.target.value)}
                   style={{
@@ -563,13 +641,18 @@ export const GenerateQuotationPage: React.FC = () => {
                     }}
                   />
                   <datalist id="registered-vehicles-list">
-                    {vehiclesList.map((v) => (
+                    {filteredVehicleOptions.map((v) => (
                       <option key={v._id} value={v.registrationNumber}>
                         {v.manufacturer} {v.model} - {v.ownerId?.fullName || 'Owner'}
                       </option>
                     ))}
                   </datalist>
                 </div>
+                {vehiclesLoadError && (
+                  <div style={{ fontSize: '11.5px', color: '#B91C1C', marginTop: '4px' }}>
+                    {vehiclesLoadError}
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -1117,6 +1200,11 @@ export const GenerateQuotationPage: React.FC = () => {
               label: 'Draft',
               count: quotationsList.filter((q) => q.status === 'draft').length,
             },
+            {
+              id: 'cancelled',
+              label: 'Cancelled',
+              count: quotationsList.filter((q) => q.status === 'cancelled').length,
+            },
           ].map((tab) => {
             const isActive = statusFilter === tab.id;
             return (
@@ -1323,16 +1411,16 @@ export const GenerateQuotationPage: React.FC = () => {
                             <span>View</span>
                           </button>
 
-                          {q.status === 'sent' && q._id && (
+                          {q.status === 'draft' && q._id && (
                             <button
                               type="button"
-                              onClick={() => handleUpdateQuotationStatus(q._id!, 'accepted')}
+                              onClick={() => handleUpdateQuotationStatus(q._id!, 'sent')}
                               style={{
-                                background: '#ECFDF5',
-                                border: '1px solid #A7F3D0',
+                                background: '#EFF6FF',
+                                border: '1px solid #BFDBFE',
                                 borderRadius: '6px',
                                 padding: '6px 10px',
-                                color: '#047857',
+                                color: '#1D4ED8',
                                 fontSize: '12px',
                                 fontWeight: 700,
                                 cursor: 'pointer',
@@ -1340,10 +1428,34 @@ export const GenerateQuotationPage: React.FC = () => {
                                 alignItems: 'center',
                                 gap: '4px',
                               }}
-                              title="Customer approved verbally / offline"
+                              title="Send quotation to vehicle owner for approval"
                             >
-                              <Check size={13} />
-                              <span>Mark Accepted</span>
+                              <Send size={13} />
+                              <span>Send</span>
+                            </button>
+                          )}
+
+                          {(q.status === 'draft' || q.status === 'sent') && q._id && (
+                            <button
+                              type="button"
+                              onClick={() => handleUpdateQuotationStatus(q._id!, 'cancelled')}
+                              style={{
+                                background: '#FEF2F2',
+                                border: '1px solid #FCA5A5',
+                                borderRadius: '6px',
+                                padding: '6px 10px',
+                                color: '#DC2626',
+                                fontSize: '12px',
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '4px',
+                              }}
+                              title="Cancel this quotation"
+                            >
+                              <X size={13} />
+                              <span>Cancel</span>
                             </button>
                           )}
                         </div>
@@ -1563,13 +1675,13 @@ export const GenerateQuotationPage: React.FC = () => {
                 gap: '10px',
               }}
             >
-              <div style={{ display: 'flex', gap: '8px' }}>
-                {selectedQuotation.status !== 'accepted' && selectedQuotation._id && (
+              <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                {selectedQuotation.status === 'draft' && selectedQuotation._id && (
                   <button
                     type="button"
-                    onClick={() => handleUpdateQuotationStatus(selectedQuotation._id!, 'accepted')}
+                    onClick={() => handleUpdateQuotationStatus(selectedQuotation._id!, 'sent')}
                     style={{
-                      background: '#059669',
+                      background: '#0056A2',
                       color: '#FFFFFF',
                       border: 'none',
                       borderRadius: '7px',
@@ -1582,32 +1694,39 @@ export const GenerateQuotationPage: React.FC = () => {
                       gap: '6px',
                     }}
                   >
-                    <Check size={14} />
-                    <span>Approve (Customer Accepted)</span>
+                    <Send size={14} />
+                    <span>Send to Owner</span>
                   </button>
                 )}
 
-                {selectedQuotation.status !== 'declined' && selectedQuotation._id && (
-                  <button
-                    type="button"
-                    onClick={() => handleUpdateQuotationStatus(selectedQuotation._id!, 'declined')}
-                    style={{
-                      background: '#FEF2F2',
-                      color: '#DC2626',
-                      border: '1px solid #FCA5A5',
-                      borderRadius: '7px',
-                      padding: '8px 14px',
-                      fontSize: '13px',
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '6px',
-                    }}
-                  >
-                    <X size={14} />
-                    <span>Mark Declined</span>
-                  </button>
+                {(selectedQuotation.status === 'draft' || selectedQuotation.status === 'sent') &&
+                  selectedQuotation._id && (
+                    <button
+                      type="button"
+                      onClick={() => handleUpdateQuotationStatus(selectedQuotation._id!, 'cancelled')}
+                      style={{
+                        background: '#FEF2F2',
+                        color: '#DC2626',
+                        border: '1px solid #FCA5A5',
+                        borderRadius: '7px',
+                        padding: '8px 14px',
+                        fontSize: '13px',
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                      }}
+                    >
+                      <X size={14} />
+                      <span>Cancel Quotation</span>
+                    </button>
+                  )}
+
+                {selectedQuotation.status === 'sent' && (
+                  <span style={{ fontSize: '12px', color: '#64748B' }}>
+                    Awaiting vehicle owner approval or decline.
+                  </span>
                 )}
               </div>
 

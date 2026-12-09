@@ -19,8 +19,7 @@ import Navbar from '../../components/layout/Navbar';
 import Footer from '../../components/layout/Footer';
 import {
   type ExpenseLedgerItem,
-  type SpendCategoryItem,
-  MOCK_RECURRING_UPCOMING
+  type SpendCategoryItem
 } from './expensesData';
 import {
   getVehicleExpenses,
@@ -330,10 +329,7 @@ export const ExpenseTrackingPage: React.FC = () => {
     return 0;
   }, [serviceInvoicesCount, serviceSpendVal, summary, totalSpendVal]);
 
-  const budgetTotal = 240000;
   const budgetSpent = totalSpendVal;
-  const budgetRemaining = Math.max(0, budgetTotal - budgetSpent);
-  const budgetPercent = Math.min(100, Math.round((budgetSpent / budgetTotal) * 100));
 
   // Client-side CSV export trigger
   const handleExportCSV = () => {
@@ -685,22 +681,22 @@ export const ExpenseTrackingPage: React.FC = () => {
                 <div className="autocare-expenses-card-header">
                   <h2 className="autocare-expenses-card-title">Recurring & upcoming</h2>
                   <p className="autocare-expenses-card-subtitle">
-                    Estimated and scheduled maintenance commitments.
+                    Scheduled recurring maintenance commitments.
                   </p>
                 </div>
 
-                <div className="autocare-recurring-list">
-                  {MOCK_RECURRING_UPCOMING.map((item) => (
-                    <div key={item.id} className="autocare-recurring-item">
-                      <div className="autocare-recurring-left">
-                        <span className="autocare-recurring-title">{item.title}</span>
-                        <span className="autocare-recurring-sub">{item.subtitle}</span>
-                      </div>
-                      <span className="autocare-recurring-amount">
-                        LKR {item.amount.toLocaleString()}
-                      </span>
-                    </div>
-                  ))}
+                <div
+                  style={{
+                    padding: '24px 12px',
+                    textAlign: 'center',
+                    color: '#64748b',
+                    fontSize: '13.5px',
+                    background: '#f8fafc',
+                    borderRadius: '10px',
+                    border: '1px dashed #cbd5e1',
+                  }}
+                >
+                  No recurring bills configured. Recurring expense scheduling is not enabled yet.
                 </div>
               </div>
 
@@ -712,21 +708,12 @@ export const ExpenseTrackingPage: React.FC = () => {
                     LKR {budgetSpent.toLocaleString()}
                   </span>
                   <span className="autocare-budget-total">
-                    of LKR {budgetTotal.toLocaleString()} used
+                    recorded spend
                   </span>
                 </div>
 
-                <div className="autocare-budget-progress-track">
-                  <div
-                    className="autocare-budget-progress-fill"
-                    style={{
-                      width: `${budgetPercent}%`,
-                    }}
-                  />
-                </div>
-
                 <p className="autocare-budget-footer-text">
-                  LKR {budgetRemaining.toLocaleString()} remaining through 31 Dec {new Date().getFullYear()}.
+                  Budget not configured. Set and track actual vehicle expenses in the ledger below.
                 </p>
               </div>
             </div>

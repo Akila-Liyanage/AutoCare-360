@@ -14,6 +14,8 @@ export interface BackendServiceRecord {
   labourCost: number;
   partsCost: number;
   totalCost: number;
+  invoiceId?: string | null;
+  invoiceNumber?: string;
   invoiceUrl?: string;
   serviceImages?: string[];
   recordSource: 'verified_garage' | 'self_reported';

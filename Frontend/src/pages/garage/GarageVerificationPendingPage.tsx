@@ -28,6 +28,11 @@ export const GarageVerificationPendingPage: React.FC = () => {
     }
   };
 
+  const handleSignOut = () => {
+    logout();
+    navigate('/login', { replace: true });
+  };
+
   return (
     <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column', backgroundColor: '#f8fafc' }}>
       <Navbar />
@@ -160,7 +165,7 @@ export const GarageVerificationPendingPage: React.FC = () => {
 
             <button
               type="button"
-              onClick={logout}
+              onClick={handleSignOut}
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   X,
@@ -7,8 +7,16 @@ import {
   Wrench,
   User,
   ArrowRight,
+  AlertCircle,
+  Loader2,
+  FileText,
 } from 'lucide-react';
-import { resolveImageUrl } from '../../utils/imageUrl';
+import {
+  fetchAuthenticatedAttachmentBlob,
+  formatAttachmentError,
+  openOrDownloadAuthenticatedAttachment,
+  revokeAttachmentObjectUrl,
+} from '../../utils/authenticatedAttachment';
 
 export interface ServiceRecordDetailData {
   _id?: string;
@@ -46,19 +54,150 @@ interface ServiceRecordDetailsModalProps {
   onClose: () => void;
 }
 
+interface PhotoFetchEntry {
+  objectUrl: string | null;
+  error: string | null;
+}
+
+interface LoadedPhotoItem {
+  sourceUrl: string;
+  objectUrl: string | null;
+  loading: boolean;
+  error: string | null;
+}
+
 export const ServiceRecordDetailsModal: React.FC<ServiceRecordDetailsModalProps> = ({
   record,
   onClose,
 }) => {
   const navigate = useNavigate();
+  const [photoEntries, setPhotoEntries] = useState<Record<string, PhotoFetchEntry>>({});
+  const [invoiceOpening, setInvoiceOpening] = useState(false);
+  const [invoiceErrorState, setInvoiceErrorState] = useState<{
+    recordKey: string;
+    message: string;
+  } | null>(null);
+
+  const serviceImagesKey = (record?.serviceImages || []).join('|');
+  const recordKey = record?._id || record?.id || '';
+
+  useEffect(() => {
+    const images = record?.serviceImages || [];
+    if (!record || images.length === 0) {
+      return;
+    }
+
+    let isCancelled = false;
+    const controller = new AbortController();
+    const createdObjectUrls: string[] = [];
+
+    images.forEach((imgUrl, index) => {
+      const entryKey = `${recordKey}::${index}::${imgUrl}`;
+      fetchAuthenticatedAttachmentBlob(imgUrl, controller.signal)
+        .then((result) => {
+          if (isCancelled) {
+            if (result.isBlobUrl) {
+              revokeAttachmentObjectUrl(result.objectUrl);
+            }
+            return;
+          }
+          if (result.isBlobUrl) {
+            createdObjectUrls.push(result.objectUrl);
+          }
+          setPhotoEntries((prev) => ({
+            ...prev,
+            [entryKey]: {
+              objectUrl: result.objectUrl,
+              error: null,
+            },
+          }));
+        })
+        .catch((err: unknown) => {
+          if (isCancelled) return;
+          const message = formatAttachmentError(err);
+          setPhotoEntries((prev) => ({
+            ...prev,
+            [entryKey]: {
+              objectUrl: null,
+              error: message,
+            },
+          }));
+        });
+    });
+
+    return () => {
+      isCancelled = true;
+      controller.abort();
+      createdObjectUrls.forEach((url) => {
+        URL.revokeObjectURL(url);
+      });
+    };
+  }, [record, recordKey, serviceImagesKey]);
+
+  const loadedPhotos: LoadedPhotoItem[] = (record?.serviceImages || []).map((imgUrl, index) => {
+    const entryKey = `${recordKey}::${index}::${imgUrl}`;
+    const entry = photoEntries[entryKey];
+    if (!entry) {
+      return {
+        sourceUrl: imgUrl,
+        objectUrl: null,
+        loading: true,
+        error: null,
+      };
+    }
+    return {
+      sourceUrl: imgUrl,
+      objectUrl: entry.objectUrl,
+      loading: false,
+      error: entry.error,
+    };
+  });
+
+  const invoiceError =
+    invoiceErrorState && invoiceErrorState.recordKey === recordKey
+      ? invoiceErrorState.message
+      : null;
+
+  const handleOpenInvoice = async () => {
+    if (!record?.invoiceUrl || invoiceOpening) return;
+    setInvoiceOpening(true);
+    setInvoiceErrorState(null);
+    try {
+      await openOrDownloadAuthenticatedAttachment(record.invoiceUrl, {
+        fileName: `service-invoice-${(record._id || record.id || 'record').slice(-6)}.pdf`,
+        mode: 'open',
+      });
+    } catch (err: unknown) {
+      setInvoiceErrorState({
+        recordKey,
+        message: formatAttachmentError(err),
+      });
+    } finally {
+      setInvoiceOpening(false);
+    }
+  };
+
+  const handleOpenPhoto = (item: LoadedPhotoItem, idx: number) => {
+    if (!item.objectUrl) return;
+    const opened = window.open(item.objectUrl, '_blank', 'noopener,noreferrer');
+    if (!opened) {
+      const link = document.createElement('a');
+      link.href = item.objectUrl;
+      link.download = `service-photo-${idx + 1}`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    }
+  };
 
   if (!record) return null;
 
-  const reg = record.regNumber || (record.vehicleRef?.split(' ')[0]) || 'WP CAB-7890';
+  const reg = record.regNumber || (record.vehicleRef?.split(' ')[0]) || 'N/A';
   const model = record.vehicleModel || record.vehicleTitle || 'Customer Vehicle';
-  const owner = record.customerName || 'Chathura Perera';
-  const serviceType = record.serviceType || record.serviceDescription || 'Periodic Maintenance';
-  const work = record.workPerformed || 'Full inspection, synthetic engine oil change, and multi-point safety diagnostic.';
+  const owner = record.customerName || 'Not available';
+  const serviceType = record.serviceType || record.serviceDescription || 'Service Record';
+  const work = record.workPerformed || 'No detailed service notes recorded.';
+  const garageName = record.garageName || 'Verified Workshop Partner';
   
   let partsList: string[] = [];
   if (Array.isArray(record.partsReplaced)) {
@@ -69,13 +208,13 @@ export const ServiceRecordDetailsModal: React.FC<ServiceRecordDetailsModalProps>
 
   const rawCost = record.totalCost || 0;
   const isVerified = record.verificationStatus === 'verified' || record.status === 'Verified' || record.status === 'COMMITTED';
-  const recordId = record._id || record.id || '2026-SE11-COMMITTED';
+  const recordId = record._id || record.id || 'N/A';
 
   const dateFormatted = record.date || (record.serviceDate ? new Date(record.serviceDate).toLocaleDateString('en-GB', {
     day: '2-digit',
     month: 'short',
     year: 'numeric',
-  }) : 'Recent');
+  }) : 'Not recorded');
 
   return (
     <div
@@ -260,7 +399,7 @@ export const ServiceRecordDetailsModal: React.FC<ServiceRecordDetailsModalProps>
                 Odometer Reading
               </span>
               <strong style={{ fontSize: '13px', color: '#0A1128' }}>
-                {typeof record.mileage === 'number' ? `${record.mileage.toLocaleString()} km` : record.mileage || '45,600 km'}
+                {typeof record.mileage === 'number' ? `${record.mileage.toLocaleString()} km` : record.mileage || 'N/A'}
               </strong>
             </div>
 
@@ -269,7 +408,7 @@ export const ServiceRecordDetailsModal: React.FC<ServiceRecordDetailsModalProps>
                 Workshop Station
               </span>
               <strong style={{ fontSize: '13px', color: '#0A1128' }}>
-                {record.garageName || 'Perera Auto Works'}
+                {garageName}
               </strong>
             </div>
 
@@ -344,14 +483,60 @@ export const ServiceRecordDetailsModal: React.FC<ServiceRecordDetailsModalProps>
                 Service Photos & Verification Documents
               </h3>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
-                {record.serviceImages?.map((img, idx) => {
-                  const resolvedPhotoUrl = resolveImageUrl(img);
+                {loadedPhotos.map((photo, idx) => {
+                  if (photo.loading) {
+                    return (
+                      <div
+                        key={idx}
+                        style={{
+                          width: '80px',
+                          height: '80px',
+                          borderRadius: '8px',
+                          border: '1px solid #CBD5E1',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          background: '#F8FAFC',
+                          color: '#64748B',
+                        }}
+                        aria-label={`Loading service photo ${idx + 1}`}
+                      >
+                        <Loader2 size={18} className="animate-spin" />
+                      </div>
+                    );
+                  }
+
+                  if (photo.error || !photo.objectUrl) {
+                    return (
+                      <div
+                        key={idx}
+                        role="alert"
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '6px',
+                          padding: '8px 12px',
+                          borderRadius: '8px',
+                          border: '1px solid #FECACA',
+                          background: '#FEF2F2',
+                          color: '#991B1B',
+                          fontSize: '12px',
+                          maxWidth: '280px',
+                        }}
+                      >
+                        <AlertCircle size={14} style={{ flexShrink: 0 }} />
+                        <span>
+                          Photo {idx + 1}: {photo.error || 'Attachment unavailable.'}
+                        </span>
+                      </div>
+                    );
+                  }
+
                   return (
-                    <a
+                    <button
                       key={idx}
-                      href={resolvedPhotoUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
+                      type="button"
+                      onClick={() => handleOpenPhoto(photo, idx)}
                       style={{
                         width: '80px',
                         height: '80px',
@@ -360,26 +545,25 @@ export const ServiceRecordDetailsModal: React.FC<ServiceRecordDetailsModalProps>
                         overflow: 'hidden',
                         display: 'block',
                         background: '#F1F5F9',
+                        padding: 0,
+                        cursor: 'pointer',
                       }}
                       title="Click to view full photo"
                     >
                       <img
-                        src={resolvedPhotoUrl}
+                        src={photo.objectUrl}
                         alt={`Service photo ${idx + 1}`}
                         style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-                        onError={(e) => {
-                          (e.target as HTMLImageElement).src = 'https://placehold.co/100x100?text=Photo';
-                        }}
                       />
-                    </a>
+                    </button>
                   );
                 })}
 
                 {record.invoiceUrl && (
-                  <a
-                    href={resolveImageUrl(record.invoiceUrl)}
-                    target="_blank"
-                    rel="noopener noreferrer"
+                  <button
+                    type="button"
+                    onClick={handleOpenInvoice}
+                    disabled={invoiceOpening}
                     style={{
                       display: 'inline-flex',
                       alignItems: 'center',
@@ -391,13 +575,40 @@ export const ServiceRecordDetailsModal: React.FC<ServiceRecordDetailsModalProps>
                       color: '#0056A2',
                       fontSize: '12px',
                       fontWeight: 700,
-                      textDecoration: 'none',
+                      cursor: invoiceOpening ? 'wait' : 'pointer',
+                      opacity: invoiceOpening ? 0.7 : 1,
                     }}
                   >
-                    View Official Invoice / Document
-                  </a>
+                    {invoiceOpening ? (
+                      <Loader2 size={14} className="animate-spin" />
+                    ) : (
+                      <FileText size={14} />
+                    )}
+                    <span>{invoiceOpening ? 'Loading Invoice...' : 'View Official Invoice / Document'}</span>
+                  </button>
                 )}
               </div>
+
+              {invoiceError && (
+                <div
+                  role="alert"
+                  style={{
+                    marginTop: '10px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    padding: '8px 12px',
+                    borderRadius: '8px',
+                    border: '1px solid #FECACA',
+                    background: '#FEF2F2',
+                    color: '#991B1B',
+                    fontSize: '12px',
+                  }}
+                >
+                  <AlertCircle size={14} style={{ flexShrink: 0 }} />
+                  <span>{invoiceError}</span>
+                </div>
+              )}
             </div>
           )}
 
@@ -415,7 +626,7 @@ export const ServiceRecordDetailsModal: React.FC<ServiceRecordDetailsModalProps>
           >
             <ShieldCheck size={20} style={{ color: '#15803D', flexShrink: 0 }} />
             <div style={{ fontSize: '12px', color: '#166534', lineHeight: '17px' }}>
-              <strong>Verified Digital Service Record.</strong> Published by accredited partner <strong>Perera Auto Works (BR-03)</strong>. Tamper-evident and permanently recorded to the vehicle digital passport.
+              <strong>Verified Digital Service Record.</strong> Published by accredited partner <strong>{garageName}</strong>. Tamper-evident and permanently recorded to the vehicle digital passport.
             </div>
           </div>
         </div>

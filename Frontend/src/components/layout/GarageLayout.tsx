@@ -130,15 +130,16 @@ export const GarageLayout: React.FC<GarageLayoutProps> = ({
     navigate(item.path);
   };
 
-  const displayName = user?.fullName || user?.displayName || 'Perera Auto Works';
-  const displayLocation = 'Colombo 05 · BR-03';
+  const displayName = user?.fullName || user?.displayName || 'Registered Garage';
+  const displayLocation =
+    [user?.city, user?.accreditationNumber].filter(Boolean).join(' · ') || 'Garage Portal';
   const avatarInitials = displayName
     .split(' ')
     .filter(Boolean)
     .map((n) => n[0])
     .join('')
     .slice(0, 2)
-    .toUpperCase() || 'PA';
+    .toUpperCase() || 'GP';
 
   return (
     <div className="autocare-garage-layout" style={{ background: '#F3F3F3' }}>
@@ -415,7 +416,11 @@ export const GarageLayout: React.FC<GarageLayoutProps> = ({
                   }}
                 >
                   <ShieldCheck size={14} />
-                  <span>SLT-CERTIFIED LEVEL 4 REPAIR WORKSHOP</span>
+                  <span>
+                    {user?.status === 'active'
+                      ? 'VERIFIED GARAGE PARTNER'
+                      : 'GARAGE PARTNER ACCOUNT'}
+                  </span>
                 </div>
                 <h2 style={{ fontSize: '20px', fontWeight: 800, margin: '0 0 4px 0', color: '#0f172a' }}>
                   {displayName}
@@ -432,7 +437,7 @@ export const GarageLayout: React.FC<GarageLayoutProps> = ({
               <div className="autocare-garage-profile-spec-row">
                 <span className="autocare-garage-profile-spec-label">Accreditation</span>
                 <span className="autocare-garage-profile-spec-val" style={{ color: '#50B748', fontWeight: 600 }}>
-                  Active through 31 Dec 2026
+                  {user?.status === 'active' ? 'Verified & Active' : user?.status || 'Pending verification'}
                 </span>
               </div>
             </div>

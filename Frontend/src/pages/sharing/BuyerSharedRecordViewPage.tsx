@@ -766,12 +766,12 @@ export const BuyerSharedRecordViewPage: React.FC = () => {
                   <div className="autocare-shared-hero-top">
                     <div>
                       <h2 className="autocare-shared-vehicle-name">
-                        {vehicle ? `${vehicle.manufacturer} ${vehicle.model} (${vehicle.manufacturingYear || ''})` : 'Toyota Corolla (2022)'}
+                        {vehicle ? `${vehicle.manufacturer} ${vehicle.model}${vehicle.manufacturingYear ? ` (${vehicle.manufacturingYear})` : ''}` : 'Shared Vehicle Record'}
                       </h2>
                       <p className="autocare-shared-vehicle-reg">
                         {vehicle
-                          ? `${vehicle.registrationNumber} &bull; ${vehicle.manufacturingYear || ''} &bull; ${vehicle.color || 'Pearl White'}`
-                          : 'WP CAA-1234 &bull; 2022 &bull; Pearl White'}
+                          ? `${vehicle.registrationNumber || 'N/A'} • ${vehicle.manufacturingYear || 'Not recorded'} • ${vehicle.color || 'Not recorded'}`
+                          : 'Not recorded'}
                       </p>
                     </div>
 
@@ -782,21 +782,21 @@ export const BuyerSharedRecordViewPage: React.FC = () => {
                   </div>
 
                   <p className="autocare-shared-hero-desc">
-                    Verified {vehicle?.vehicleType || 'Sedan'} with certified maintenance history, recorded odometer increments, and verified digital passport records.
+                    Verified {vehicle?.vehicleType || 'vehicle'} with certified maintenance history, recorded odometer increments, and verified digital passport records.
                   </p>
 
                   <div className="autocare-shared-quick-specs">
                     <div className="autocare-shared-spec-item">
                       <span className="autocare-shared-spec-label">Powertrain &amp; Fuel</span>
                       <span className="autocare-shared-spec-val">
-                        {vehicle?.fuelType || 'Petrol'} &bull; {vehicle?.transmission || 'Automatic'}
+                        {vehicle?.fuelType || 'Not recorded'} &bull; {vehicle?.transmission || 'Not recorded'}
                       </span>
                     </div>
 
                     <div className="autocare-shared-spec-item">
                       <span className="autocare-shared-spec-label">Verified Odometer</span>
                       <span className="autocare-shared-spec-val">
-                        {vehicle?.currentMileage ? `${vehicle.currentMileage.toLocaleString()} km` : 'Recorded'} [AUTHENTICATED]
+                        {typeof vehicle?.currentMileage === 'number' ? `${vehicle.currentMileage.toLocaleString()} km` : 'Not recorded'}
                       </span>
                     </div>
 
@@ -817,7 +817,7 @@ export const BuyerSharedRecordViewPage: React.FC = () => {
                 <div className="autocare-shared-metric-card">
                   <span className="autocare-shared-metric-label">Odometer Integrity</span>
                   <div className="autocare-shared-metric-val">
-                    {vehicle?.currentMileage ? `${vehicle.currentMileage.toLocaleString()} km` : '24,500 km'}
+                    {typeof vehicle?.currentMileage === 'number' ? `${vehicle.currentMileage.toLocaleString()} km` : 'Not recorded'}
                   </div>
                   <span className="autocare-shared-metric-sub">
                     {healthAssessment.anomalyDetected ? '⚠️ Discrepancy noted' : '✓ No rollback anomalies detected'}
@@ -875,14 +875,14 @@ export const BuyerSharedRecordViewPage: React.FC = () => {
                       <div className="autocare-shared-spec-row">
                         <span className="autocare-shared-spec-row-label">Registration Plate</span>
                         <span className="autocare-shared-spec-row-val">
-                          {vehicle?.registrationNumber || 'WP CAA-1234'}
+                          {vehicle?.registrationNumber || 'N/A'}
                         </span>
                       </div>
 
                       <div className="autocare-shared-spec-row">
                         <span className="autocare-shared-spec-row-label">VIN / Chassis Number</span>
                         <span className="autocare-shared-spec-row-val is-mono">
-                          {vehicle?.vin || 'JTDKN3DU5F1234567'}
+                          {vehicle?.vin || 'N/A'}
                         </span>
                       </div>
 
@@ -902,35 +902,35 @@ export const BuyerSharedRecordViewPage: React.FC = () => {
                       <div className="autocare-shared-spec-row">
                         <span className="autocare-shared-spec-row-label">Vehicle Category</span>
                         <span className="autocare-shared-spec-row-val">
-                          {vehicle?.vehicleType || 'Sedan'}
+                          {vehicle?.vehicleType || 'N/A'}
                         </span>
                       </div>
 
                       <div className="autocare-shared-spec-row">
                         <span className="autocare-shared-spec-row-label">Manufacturer</span>
                         <span className="autocare-shared-spec-row-val">
-                          {vehicle?.manufacturer || 'Toyota'}
+                          {vehicle?.manufacturer || 'N/A'}
                         </span>
                       </div>
 
                       <div className="autocare-shared-spec-row">
                         <span className="autocare-shared-spec-row-label">Model &amp; Trim</span>
                         <span className="autocare-shared-spec-row-val">
-                          {vehicle?.model || 'Corolla'}
+                          {vehicle?.model || 'N/A'}
                         </span>
                       </div>
 
                       <div className="autocare-shared-spec-row">
                         <span className="autocare-shared-spec-row-label">Year of Manufacture</span>
                         <span className="autocare-shared-spec-row-val">
-                          {vehicle?.manufacturingYear || 2022}
+                          {vehicle?.manufacturingYear || 'N/A'}
                         </span>
                       </div>
 
                       <div className="autocare-shared-spec-row">
                         <span className="autocare-shared-spec-row-label">Registered Jurisdiction</span>
                         <span className="autocare-shared-spec-row-val">
-                          {vehicle?.registrationJurisdiction || 'Western Province, Sri Lanka'}
+                          {vehicle?.registrationJurisdiction || 'Not provided'}
                         </span>
                       </div>
 

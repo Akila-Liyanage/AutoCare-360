@@ -396,15 +396,15 @@ export const HomePage: React.FC = () => {
                   Algorithmic telemetry cross-references maintenance frequency, OEM part usage, and diagnostic sensor telemetry to forecast component wear before critical road failures occur.
                 </p>
 
-                {/* 3 Feature Boxes: OCR Scanning, Audit Trail, Watermark Mode */}
+                {/* 3 Feature Boxes: Service Documents, Audit Trail, Watermark Mode */}
                 <div className="autocare-ai-features-row">
                   <div className="autocare-ai-feature-box">
                     <div className="autocare-ai-feature-icon">
                       <FileSearch size={18} />
                     </div>
                     <div>
-                      <h4 className="autocare-ai-feature-title">OCR Scanning</h4>
-                      <p className="autocare-ai-feature-text">Automated invoice data extraction</p>
+                      <h4 className="autocare-ai-feature-title">Service Documents</h4>
+                      <p className="autocare-ai-feature-text">Attach invoices and records securely</p>
                     </div>
                   </div>
 
@@ -455,7 +455,7 @@ export const HomePage: React.FC = () => {
                   />
                   <div className="autocare-ai-telemetry-badge">
                     <span className="autocare-ai-badge-dot" />
-                    <span>Certified Diagnostic Terminal Connected • 98% Confidence</span>
+                    <span>Verified Garage Service Ledger • AutoCare 360</span>
                   </div>
                 </div>
               </div>

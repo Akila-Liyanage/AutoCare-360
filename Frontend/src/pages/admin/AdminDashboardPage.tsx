@@ -38,7 +38,7 @@ export const AdminDashboardPage: React.FC = () => {
       adminService.getUsers(),
     ])
       .then(([garagesResult, usersResult]) => {
-        setErrorMessage(null);
+        const failedParts: string[] = [];
 
         if (garagesResult.status === 'fulfilled' && Array.isArray(garagesResult.value)) {
           const garages = garagesResult.value;
@@ -53,6 +53,7 @@ export const AdminDashboardPage: React.FC = () => {
           });
           setRecentGarages(sortedGarages.slice(0, 4));
         } else {
+          failedParts.push('garage verification data');
           setPendingCount(null);
           setActiveCount(null);
           setSuspendedCount(null);
@@ -79,8 +80,17 @@ export const AdminDashboardPage: React.FC = () => {
             setRecentUsers([]);
           }
         } else {
+          failedParts.push('user directory metrics');
           setTotalUsersCount(null);
           setRecentUsers([]);
+        }
+
+        if (failedParts.length > 0) {
+          setErrorMessage(
+            `Unable to retrieve ${failedParts.join(' and ')}. Please refresh and try again.`
+          );
+        } else {
+          setErrorMessage(null);
         }
       })
       .catch((err: unknown) => {
@@ -106,7 +116,7 @@ export const AdminDashboardPage: React.FC = () => {
     ])
       .then(([garagesResult, usersResult]) => {
         if (!isMounted) return;
-        setErrorMessage(null);
+        const failedParts: string[] = [];
 
         if (garagesResult.status === 'fulfilled' && Array.isArray(garagesResult.value)) {
           const garages = garagesResult.value;
@@ -121,6 +131,7 @@ export const AdminDashboardPage: React.FC = () => {
           });
           setRecentGarages(sortedGarages.slice(0, 4));
         } else {
+          failedParts.push('garage verification data');
           setPendingCount(null);
           setActiveCount(null);
           setSuspendedCount(null);
@@ -147,8 +158,17 @@ export const AdminDashboardPage: React.FC = () => {
             setRecentUsers([]);
           }
         } else {
+          failedParts.push('user directory metrics');
           setTotalUsersCount(null);
           setRecentUsers([]);
+        }
+
+        if (failedParts.length > 0) {
+          setErrorMessage(
+            `Unable to retrieve ${failedParts.join(' and ')}. Please refresh and try again.`
+          );
+        } else {
+          setErrorMessage(null);
         }
       })
       .catch((err: unknown) => {
