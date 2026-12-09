@@ -6,6 +6,16 @@ Frontend/.env
 **/.env.*.local
 !**/.env.example
 
+# Dependencies
+Backend/node_modules/
+Frontend/node_modules/
+**/node_modules/
+
+# Build outputs
+dist/
+Frontend/dist/
+build/
+
 # Local uploaded files
 Backend/uploads/*
 !Backend/uploads/.gitkeep
