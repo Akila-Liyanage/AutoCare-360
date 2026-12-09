@@ -17,7 +17,7 @@ const {
   updateVehiclePhoto,
 } = require('../controllers/vehicleController');
 const { getVehicleHealthScore } = require('../controllers/healthController');
-const { protect, authorize } = require('../middlewares/authMiddleware');
+const { protect, authorize, requireActiveGarageIfGarage } = require('../middlewares/authMiddleware');
 const { publicEndpointRateLimiter } = require('../middlewares/rateLimitMiddleware');
 const { uploadVehicleImage, vehicleUploadDir } = require('../middlewares/vehicleUpload');
 const {
@@ -63,21 +63,21 @@ router.post('/upload-image', authorize('owner'), uploadVehicleImage, uploadVehic
 // Upload or replace photo for an existing vehicle (Owner only)
 router.post('/:id/image', authorize('owner'), uploadVehicleImage, updateVehiclePhoto);
 
-// Vehicle lookup by registration number or VIN (Owner, Verified Garage, and Admin)
-router.get('/lookup', authorize('owner', 'garage', 'admin'), lookupVehicle);
+// Vehicle lookup by registration number or VIN (Owner, Active Garage, and Admin)
+router.get('/lookup', authorize('owner', 'garage', 'admin'), requireActiveGarageIfGarage, lookupVehicle);
 
 // AI Vehicle Health Assessment & Trust Score (BR-09, FR-10)
-router.get('/:id/health-score', authorize('owner', 'garage', 'admin'), getVehicleHealthScore);
+router.get('/:id/health-score', authorize('owner', 'garage', 'admin'), requireActiveGarageIfGarage, getVehicleHealthScore);
 
 // Vehicle Audit Trail logs (BR-08)
 router.get('/:id/audit-logs', authorize('owner', 'admin'), getVehicleAuditLogs);
 
 // Vehicle Quotations issued by verified garages (BR-03, BR-04)
-router.get('/:id/quotations', authorize('owner', 'garage', 'admin'), getVehicleQuotations);
+router.get('/:id/quotations', authorize('owner', 'garage', 'admin'), requireActiveGarageIfGarage, getVehicleQuotations);
 
-// Quotation Status Management (Accept / Decline by Owner or Garage)
-router.patch('/quotations/:id/status', authorize('owner', 'garage', 'admin'), updateQuotationStatus);
-router.put('/quotations/:id/status', authorize('owner', 'garage', 'admin'), updateQuotationStatus);
+// Quotation Status Management (Accept / Decline by Owner; Draft/Sent/Cancelled/Expired by Active Garage)
+router.patch('/quotations/:id/status', authorize('owner', 'garage', 'admin'), requireActiveGarageIfGarage, updateQuotationStatus);
+router.put('/quotations/:id/status', authorize('owner', 'garage', 'admin'), requireActiveGarageIfGarage, updateQuotationStatus);
 
 // Owner vehicle digital passport management
 router.route('/')
@@ -86,7 +86,7 @@ router.route('/')
 
 // Single vehicle passport view and modification
 router.route('/:id')
-  .get(authorize('owner', 'garage', 'admin'), getVehicleById)
+  .get(authorize('owner', 'garage', 'admin'), requireActiveGarageIfGarage, getVehicleById)
   .patch(authorize('owner'), uploadVehicleImage, updateVehicle);
 
 module.exports = router;

@@ -22,6 +22,7 @@ const expenseRoutes = require('./routes/expenseRoutes');
 const notificationRoutes = require('./routes/notificationRoutes');
 const transferRoutes = require('./routes/transferRoutes');
 const shareLinkRoutes = require('./routes/shareLinkRoutes');
+const serviceImportRoutes = require('./routes/serviceImportRoutes');
 const garageRoutes = require('./routes/garageRoutes');
 const adminRoutes = require('./routes/adminRoutes');
 
@@ -101,6 +102,9 @@ app.use('/api/transfers', transferRoutes);
 
 // Mount Secure Vehicle Link Sharing Routes
 app.use('/api/share-links', shareLinkRoutes);
+
+// Mount Service Bill QR Import Routes (Garage token generation + Owner preview/confirm)
+app.use('/api/service-import', serviceImportRoutes);
 
 // Mount Vehicle Digital Passport Routes
 app.use('/api/vehicles', vehicleRoutes);

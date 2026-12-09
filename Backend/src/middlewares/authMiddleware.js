@@ -37,6 +37,16 @@ const protect = async (req, res, next) => {
       });
     }
 
+    // Reject JWTs issued before the user's latest password reset (tokenVersion mismatch)
+    const currentTokenVersion = typeof user.tokenVersion === 'number' ? user.tokenVersion : 0;
+    const jwtTokenVersion = typeof decoded.tokenVersion === 'number' ? decoded.tokenVersion : 0;
+    if (jwtTokenVersion !== currentTokenVersion) {
+      return res.status(401).json({
+        success: false,
+        message: 'Session has been invalidated. Please sign in again.',
+      });
+    }
+
     req.user = user;
     next();
   } catch (error) {
@@ -89,5 +99,24 @@ const requireActiveGarage = (req, res, next) => {
   return next();
 };
 
-module.exports = { protect, authorize, requireActiveGarage };
+// Enforces active status for Garage callers while allowing Owner and Admin roles through on shared routes
+const requireActiveGarageIfGarage = (req, res, next) => {
+  if (!req.user) {
+    return res.status(401).json({
+      success: false,
+      message: 'Access denied. Authentication required.',
+    });
+  }
+
+  if (req.user.role === 'garage' && req.user.status !== 'active') {
+    return res.status(403).json({
+      success: false,
+      message: 'Garage account is not active.',
+    });
+  }
+
+  return next();
+};
+
+module.exports = { protect, authorize, requireActiveGarage, requireActiveGarageIfGarage };
 

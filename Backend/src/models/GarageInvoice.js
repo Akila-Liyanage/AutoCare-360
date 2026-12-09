@@ -19,6 +19,34 @@ const garageInvoiceSchema = new mongoose.Schema(
       ref: 'ServiceRecord',
       default: null,
     },
+    serviceDate: {
+      type: Date,
+      default: null,
+    },
+    mileage: {
+      type: Number,
+      default: null,
+      min: [0, 'Mileage cannot be negative'],
+    },
+    serviceType: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    technicianName: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    workPerformed: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    partsReplaced: {
+      type: [String],
+      default: [],
+    },
     invoiceNumber: {
       type: String,
       required: true,
@@ -85,6 +113,13 @@ const garageInvoiceSchema = new mongoose.Schema(
 
 garageInvoiceSchema.index({ garageId: 1, createdAt: -1 });
 garageInvoiceSchema.index({ vehicleId: 1, createdAt: -1 });
+garageInvoiceSchema.index(
+  { serviceRecordId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { serviceRecordId: { $type: 'objectId' } },
+  }
+);
 
 const GarageInvoice = mongoose.model('GarageInvoice', garageInvoiceSchema);
 

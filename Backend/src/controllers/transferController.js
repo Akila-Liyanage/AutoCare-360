@@ -3,6 +3,9 @@ const TransferRequest = require('../models/TransferRequest');
 const Vehicle = require('../models/Vehicle');
 const User = require('../models/User');
 const AuditLog = require('../models/AuditLog');
+const ShareLink = require('../models/ShareLink');
+const VehicleDocument = require('../models/VehicleDocument');
+const Expense = require('../models/Expense');
 
 // Helper to verify if user is the intended recipient of a transfer request
 const isRecipient = (transfer, user) => {
@@ -108,22 +111,37 @@ const createTransferRequest = async (req, res, next) => {
     });
 
     if (activePending) {
-      return res.status(400).json({
+      return res.status(409).json({
         success: false,
         message: 'An active pending transfer request already exists for this vehicle. Please cancel or resolve it before initiating a new one.',
       });
     }
 
-    // Check if recipient user account already exists in AutoCare 360
+    // Check if recipient user account already exists in AutoCare 360 and enforce owner-only active recipient policy
     const recipientUser = await User.findOne({ email: normalizedRecipientEmail });
+    if (recipientUser) {
+      if (recipientUser.role !== 'owner') {
+        return res.status(400).json({
+          success: false,
+          message: 'Vehicle ownership can only be transferred to a vehicle owner account.',
+        });
+      }
+      if (recipientUser.status !== 'active') {
+        return res.status(400).json({
+          success: false,
+          message: 'Recipient account is not active and cannot receive a vehicle transfer.',
+        });
+      }
+    }
     const toOwnerId = recipientUser ? recipientUser._id : null;
 
+    // Do NOT leak DB recipientUser.fullName before transfer acceptance; keep only sender-provided label
     const transferRequest = await TransferRequest.create({
       vehicleId: vehicle._id,
       fromOwnerId: req.user._id,
       toOwnerId,
       recipientEmail: normalizedRecipientEmail,
-      recipientName: recipientName ? recipientName.trim() : (recipientUser ? recipientUser.fullName : ''),
+      recipientName: recipientName ? recipientName.trim() : '',
       transferReason: transferReason ? transferReason.trim() : '',
       message: message ? message.trim() : '',
       notes: notes ? notes.trim() : '',
@@ -166,6 +184,49 @@ const createTransferRequest = async (req, res, next) => {
   }
 };
 
+const maskTransferEmail = (email) => {
+  if (!email || typeof email !== 'string') return '';
+  const trimmed = email.trim();
+  const atIdx = trimmed.indexOf('@');
+  if (atIdx <= 0) return '***';
+  const local = trimmed.slice(0, atIdx);
+  const domain = trimmed.slice(atIdx + 1);
+  const visible = local.length <= 2 ? local[0] : local.slice(0, 2);
+  return `${visible}***@${domain}`;
+};
+
+const sanitizeTransferForPrivacy = (transferDoc, viewerUser) => {
+  const obj = typeof transferDoc?.toObject === 'function' ? transferDoc.toObject() : { ...transferDoc };
+  if (obj.status === 'accepted') {
+    return obj;
+  }
+
+  // Before transfer acceptance: never expose recipient phone or full profile details
+  if (obj.toOwnerId && typeof obj.toOwnerId === 'object') {
+    const isViewerRecipient =
+      viewerUser &&
+      ((obj.toOwnerId._id && String(obj.toOwnerId._id) === String(viewerUser._id)) ||
+        (obj.recipientEmail &&
+          viewerUser.email &&
+          obj.recipientEmail.toLowerCase() === viewerUser.email.toLowerCase()));
+
+    obj.toOwnerId = {
+      _id: obj.toOwnerId._id,
+      ...(obj.toOwnerId.email
+        ? { email: isViewerRecipient ? obj.toOwnerId.email : maskTransferEmail(obj.toOwnerId.email) }
+        : {}),
+      ...(isViewerRecipient && obj.toOwnerId.fullName ? { fullName: obj.toOwnerId.fullName } : {}),
+    };
+  }
+
+  if (obj.fromOwnerId && typeof obj.fromOwnerId === 'object') {
+    const { phone: _omitSenderPhone, ...safeSender } = obj.fromOwnerId;
+    obj.fromOwnerId = safeSender;
+  }
+
+  return obj;
+};
+
 // @desc    Get all outgoing transfer requests initiated by current user
 // @route   GET /api/transfers/outgoing
 // @access  Private (Owner only)
@@ -178,11 +239,13 @@ const getOutgoingTransfers = async (req, res, next) => {
       .populate('toOwnerId', 'fullName email phone')
       .sort({ createdAt: -1 });
 
+    const sanitizedTransfers = transfers.map((t) => sanitizeTransferForPrivacy(t, req.user));
+
     return res.status(200).json({
       success: true,
-      count: transfers.length,
+      count: sanitizedTransfers.length,
       data: {
-        transfers,
+        transfers: sanitizedTransfers,
       },
     });
   } catch (error) {
@@ -207,11 +270,13 @@ const getIncomingTransfers = async (req, res, next) => {
       .populate('fromOwnerId', 'fullName email phone')
       .sort({ createdAt: -1 });
 
+    const sanitizedTransfers = transfers.map((t) => sanitizeTransferForPrivacy(t, req.user));
+
     return res.status(200).json({
       success: true,
-      count: transfers.length,
+      count: sanitizedTransfers.length,
       data: {
-        transfers,
+        transfers: sanitizedTransfers,
       },
     });
   } catch (error) {
@@ -256,7 +321,7 @@ const getTransferById = async (req, res, next) => {
     return res.status(200).json({
       success: true,
       data: {
-        transferRequest: transfer,
+        transferRequest: sanitizeTransferForPrivacy(transfer, req.user),
       },
     });
   } catch (error) {
@@ -284,6 +349,21 @@ const acceptTransferRequest = async (req, res, next) => {
       return res.status(404).json({
         success: false,
         message: 'Transfer request not found.',
+      });
+    }
+
+    // Recipient must be an active vehicle owner account (cannot transfer to garage/admin/inactive accounts)
+    if (req.user.role !== 'owner') {
+      return res.status(403).json({
+        success: false,
+        message: 'Access denied. Only registered vehicle owner accounts can accept vehicle ownership transfers.',
+      });
+    }
+
+    if (req.user.status !== 'active') {
+      return res.status(403).json({
+        success: false,
+        message: 'Access denied. Your account must be active to accept a vehicle transfer.',
       });
     }
 
@@ -321,19 +401,44 @@ const acceptTransferRequest = async (req, res, next) => {
 
     const now = new Date();
 
-    // Attempt transactional consistency using Mongoose session if supported
-    try {
-      session = await mongoose.startSession();
-      session.startTransaction();
-
+    const applyTransferMutations = async (sessionOpt) => {
       vehicle.ownerId = req.user._id;
-      await vehicle.save({ session });
+      await vehicle.save(sessionOpt);
 
       transfer.status = 'completed';
       transfer.toOwnerId = req.user._id;
       transfer.respondedAt = now;
       transfer.completedAt = now;
-      await transfer.save({ session });
+      await transfer.save(sessionOpt);
+
+      // Revoke all active ShareLinks created by previous owner for the transferred vehicle
+      await ShareLink.updateMany(
+        { vehicleId: vehicle._id, status: 'active' },
+        { $set: { status: 'revoked', revokedAt: now } },
+        sessionOpt
+      );
+
+      // Sync denormalized ownerId on VehicleDocument and Expense records for this vehicle only
+      // (Preserves all Garage ownership/garageId fields untouched)
+      await VehicleDocument.updateMany(
+        { vehicleId: vehicle._id },
+        { $set: { ownerId: req.user._id } },
+        sessionOpt
+      );
+
+      await Expense.updateMany(
+        { vehicleId: vehicle._id },
+        { $set: { ownerId: req.user._id } },
+        sessionOpt
+      );
+    };
+
+    // Attempt transactional consistency using Mongoose session if supported
+    try {
+      session = await mongoose.startSession();
+      session.startTransaction();
+
+      await applyTransferMutations({ session });
 
       await session.commitTransaction();
     } catch (txError) {
@@ -342,14 +447,7 @@ const acceptTransferRequest = async (req, res, next) => {
       }
       // If transaction failed due to replica set requirement missing, fall back to safe sequential update
       if (txError.message && txError.message.includes('Transactions are not supported')) {
-        vehicle.ownerId = req.user._id;
-        await vehicle.save();
-
-        transfer.status = 'completed';
-        transfer.toOwnerId = req.user._id;
-        transfer.respondedAt = now;
-        transfer.completedAt = now;
-        await transfer.save();
+        await applyTransferMutations({});
       } else {
         throw txError;
       }

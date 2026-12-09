@@ -201,34 +201,33 @@ const createVehicleDocument = async (req, res, next) => {
       notes,
     } = req.body;
 
-    // Derive file attributes: Prioritize and trust Multer uploaded file over body payload
-    let fileName = '';
-    let originalName = '';
-    let fileUrl = '';
-    let mimeType = '';
-    let fileSize = 0;
-
-    if (req.file) {
-      fileName = req.file.filename;
-      originalName = path.basename(req.file.originalname || req.file.filename);
-      fileUrl = `/api/documents/files/${req.file.filename}`;
-      mimeType = req.file.mimetype;
-      fileSize = req.file.size;
-    } else {
-      // Fallback for metadata-only creation
-      fileName = req.body.fileName ? String(req.body.fileName).trim() : '';
-      originalName = req.body.originalName ? String(req.body.originalName).trim() : fileName;
-      fileUrl = req.body.fileUrl ? String(req.body.fileUrl).trim() : '';
-      mimeType = req.body.mimeType ? String(req.body.mimeType).trim() : '';
-      fileSize = req.body.fileSize !== undefined ? Number(req.body.fileSize) : 0;
-
-      if (containsFilesystemPath(fileUrl) || containsFilesystemPath(fileName)) {
+    // Require a freshly uploaded server-owned file — never accept client-supplied fileName/fileUrl/disk paths
+    if (!req.file) {
+      if (
+        req.body.fileName !== undefined ||
+        req.body.fileUrl !== undefined ||
+        req.body.filePath !== undefined ||
+        req.body.storedPath !== undefined ||
+        containsFilesystemPath(req.body.fileName) ||
+        containsFilesystemPath(req.body.fileUrl)
+      ) {
         return res.status(400).json({
           success: false,
-          message: 'Invalid document file reference.',
+          message: 'Client-supplied file references are not permitted. Upload a document file via multipart form-data.',
         });
       }
+
+      return res.status(400).json({
+        success: false,
+        message: 'A document file upload is required.',
+      });
     }
+
+    const fileName = req.file.filename;
+    const originalName = path.basename(req.file.originalname || req.file.filename);
+    const fileUrl = `/api/documents/files/${req.file.filename}`;
+    const mimeType = req.file.mimetype;
+    const fileSize = req.file.size;
 
     // Validate required fields
     if (!documentType || !title || !fileName || !fileUrl) {
@@ -247,18 +246,7 @@ const createVehicleDocument = async (req, res, next) => {
       });
     }
 
-    // Parse and validate fileSize
-    let parsedFileSize = fileSize;
-    if (!req.file && req.body.fileSize !== undefined && req.body.fileSize !== null) {
-      parsedFileSize = Number(req.body.fileSize);
-      if (isNaN(parsedFileSize) || parsedFileSize < 0) {
-        cleanupUploadedFile(req.file);
-        return res.status(400).json({
-          success: false,
-          message: 'File size must be a non-negative number.',
-        });
-      }
-    }
+    const parsedFileSize = Number(fileSize) || 0;
 
     // Parse and validate dates
     let parsedIssueDate = null;
@@ -394,15 +382,35 @@ const getVehicleDocuments = async (req, res, next) => {
       });
     }
 
-    // Owner authorization: owners can view documents only for their own vehicle
-    if (req.user.role === 'owner' && vehicle.ownerId.toString() !== req.user._id.toString()) {
+    // Role & tenant authorization
+    let queryFilter = { vehicleId: targetVehicleId };
+    if (req.user.role === 'owner') {
+      if (!vehicle.ownerId || vehicle.ownerId.toString() !== req.user._id.toString()) {
+        return res.status(403).json({
+          success: false,
+          message: 'Access denied. You do not have permission to view documents for this vehicle.',
+        });
+      }
+    } else if (req.user.role === 'garage') {
+      if (req.user.status !== 'active') {
+        return res.status(403).json({
+          success: false,
+          message: 'Access denied. Garage account is not active.',
+        });
+      }
+      queryFilter = {
+        vehicleId: targetVehicleId,
+        source: 'verified_garage',
+        uploadedBy: req.user._id,
+      };
+    } else if (req.user.role !== 'admin') {
       return res.status(403).json({
         success: false,
         message: 'Access denied. You do not have permission to view documents for this vehicle.',
       });
     }
 
-    const documents = await VehicleDocument.find({ vehicleId: targetVehicleId }).sort({ createdAt: -1 });
+    const documents = await VehicleDocument.find(queryFilter).sort({ createdAt: -1 });
 
     return res.status(200).json({
       success: true,
@@ -564,7 +572,23 @@ const updateVehicleDocument = async (req, res, next) => {
       });
     }
 
-    // Validate and update fields
+    // Strictly block any mutation of server-owned file/storage references (prevents private file IDOR)
+    if (
+      req.body.fileName !== undefined ||
+      req.body.fileUrl !== undefined ||
+      req.body.filePath !== undefined ||
+      req.body.storedPath !== undefined ||
+      req.body.path !== undefined ||
+      req.body.mimeType !== undefined ||
+      req.body.fileSize !== undefined
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'Document file references and storage attributes cannot be modified.',
+      });
+    }
+
+    // Validate and update safe metadata fields ONLY (documentType, title, description, issueDate, expiryDate, notes)
     if (req.body.documentType !== undefined) {
       if (!String(req.body.documentType).trim()) {
         return res.status(400).json({ success: false, message: 'Document type cannot be empty.' });
@@ -585,39 +609,6 @@ const updateVehicleDocument = async (req, res, next) => {
 
     if (req.body.description !== undefined) {
       document.description = String(req.body.description).trim();
-    }
-
-    if (req.body.fileName !== undefined) {
-      if (!String(req.body.fileName).trim()) {
-        return res.status(400).json({ success: false, message: 'File name cannot be empty.' });
-      }
-      document.fileName = String(req.body.fileName).trim();
-    }
-
-    if (req.body.originalName !== undefined) {
-      document.originalName = String(req.body.originalName).trim();
-    }
-
-    if (req.body.fileUrl !== undefined) {
-      if (!String(req.body.fileUrl).trim()) {
-        return res.status(400).json({ success: false, message: 'File URL cannot be empty.' });
-      }
-      document.fileUrl = String(req.body.fileUrl).trim();
-    }
-
-    if (req.body.mimeType !== undefined) {
-      document.mimeType = String(req.body.mimeType).trim();
-    }
-
-    if (req.body.fileSize !== undefined) {
-      const parsedSize = Number(req.body.fileSize);
-      if (isNaN(parsedSize) || parsedSize < 0) {
-        return res.status(400).json({
-          success: false,
-          message: 'File size must be a non-negative number.',
-        });
-      }
-      document.fileSize = parsedSize;
     }
 
     // Validate and update dates
@@ -748,12 +739,17 @@ const deleteVehicleDocument = async (req, res, next) => {
       });
     }
 
-    // Clean up physical file on disk if it exists (only after authorization succeeds)
-    if (document.fileName) {
-      const filePath = path.join(__dirname, '../../uploads/documents', path.basename(document.fileName));
-      if (fs.existsSync(filePath)) {
+    // Clean up physical file strictly from authorized DB metadata inside documentUploadDir (never trust request body/query)
+    const storedFilename = extractStoredDocumentFilename(document);
+    if (storedFilename) {
+      const resolvedDelete = resolveSafeStoredFilePath(
+        documentUploadDir,
+        storedFilename,
+        ALLOWED_DOCUMENT_EXTENSIONS
+      );
+      if (resolvedDelete.valid && fs.existsSync(resolvedDelete.filePath)) {
         try {
-          fs.unlinkSync(filePath);
+          fs.unlinkSync(resolvedDelete.filePath);
         } catch (e) {
           console.warn('[Document Cleanup Warning]: Could not unlink file:', e.message);
         }
@@ -860,6 +856,13 @@ const downloadVehicleDocumentFile = async (req, res, next) => {
     }
 
     const candidateFilename = extractStoredDocumentFilename(document);
+    if (req.user.role === 'garage' && req.user.status !== 'active') {
+      return res.status(403).json({
+        success: false,
+        message: 'Access denied. Garage account is not active.',
+      });
+    }
+
     const resolved = resolveSafeStoredFilePath(
       documentUploadDir,
       candidateFilename,
@@ -890,6 +893,13 @@ const downloadVehicleDocumentFile = async (req, res, next) => {
 // @access  Private (Authorized Owner, Uploading Active Garage, or Admin)
 const downloadDocumentByFilename = async (req, res, next) => {
   try {
+    if (req.user.role === 'garage' && req.user.status !== 'active') {
+      return res.status(403).json({
+        success: false,
+        message: 'Access denied. Garage account is not active.',
+      });
+    }
+
     const resolved = resolveSafeStoredFilePath(
       documentUploadDir,
       req.params.filename,
@@ -920,7 +930,7 @@ const downloadDocumentByFilename = async (req, res, next) => {
       } else {
         // Fallback check for service-record invoice/media attachments uploaded via /api/services/upload
         const serviceRec = await ServiceRecord.findOne({
-          $or: [{ invoiceUrl: suffixRegex }, { photos: suffixRegex }],
+          $or: [{ invoiceUrl: suffixRegex }, { serviceImages: suffixRegex }],
         });
 
         if (serviceRec) {

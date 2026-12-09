@@ -9,12 +9,13 @@ const {
   downloadVehicleDocumentFile,
   downloadDocumentByFilename,
 } = require('../controllers/documentController');
-const { protect, authorize } = require('../middlewares/authMiddleware');
+const { protect, authorize, requireActiveGarageIfGarage } = require('../middlewares/authMiddleware');
 const { uploadDocument } = require('../middlewares/documentUpload');
 
-// All vehicle document operations — including private file delivery — require authentication and role authorization
+// All vehicle document operations — including private file delivery — require authentication, role authorization, and active garage status for garage callers
 router.use(protect);
 router.use(authorize('owner', 'garage', 'admin'));
+router.use(requireActiveGarageIfGarage);
 
 // Authorized backward-compatible filename route (registered before /:id to prevent shadowing)
 router.get('/files/:filename', downloadDocumentByFilename);

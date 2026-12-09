@@ -15,26 +15,26 @@ const ShareLink = require('../models/ShareLink');
 // @access  Private (Garage Only)
 const getGarageDashboardStats = async (req, res, next) => {
   try {
+    if (req.user.role === 'garage' && req.user.status !== 'active') {
+      return res.status(403).json({
+        success: false,
+        message: 'Garage account is not active.',
+      });
+    }
+
     const garageId = req.user._id;
-    const userGarageName = (req.user.displayName || req.user.fullName || '').trim();
+    const workshopLabel =
+      (req.user.workshopName || req.user.displayName || req.user.fullName || '').trim() ||
+      'Verified Workshop Partner';
 
-    // Query records strictly belonging to this specific garage
-    const orConditions = [{ garageId }];
-    if (userGarageName) {
-      orConditions.push({ garageName: new RegExp(`^${userGarageName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') });
-    }
-    // Allow seed garage (garage@gmail.com) to access legacy seeded records tagged with "Perera Auto Works"
-    if (req.user.email === 'garage@gmail.com') {
-      orConditions.push({ garageName: /Perera Auto Works/i });
-    }
-
-    const records = await ServiceRecord.find({ $or: orConditions })
+    // Strict tenant isolation: ONLY query records owned by req.user._id (never by garageName or email)
+    const records = await ServiceRecord.find({ garageId })
       .populate({
         path: 'vehicleId',
         select: 'registrationNumber manufacturer model currentMileage vin ownerId fuelType transmission manufacturingYear color',
         populate: {
           path: 'ownerId',
-          select: 'fullName email phone displayName',
+          select: 'fullName displayName',
         },
       })
       .sort({ serviceDate: -1, createdAt: -1 });
@@ -79,7 +79,7 @@ const getGarageDashboardStats = async (req, res, next) => {
         workPerformed: r.workPerformed || 'Periodic service and safety inspection completed.',
         partsReplaced: r.partsReplaced || [],
         technicianName: r.technicianName || 'Certified Technician',
-        garageName: r.garageName || userGarageName || 'Verified Workshop Partner',
+        garageName: r.garageName || workshopLabel,
         serviceDate: r.serviceDate,
         totalCost: r.totalCost || 0,
         labourCost: r.labourCost || 0,
@@ -87,7 +87,7 @@ const getGarageDashboardStats = async (req, res, next) => {
         status: r.verificationStatus === 'verified' ? 'COMMITTED' : 'PENDING APPROVAL',
         verificationStatus: r.verificationStatus,
         vehicleId: v?._id,
-        customerName: owner ? (owner.fullName || owner.displayName || owner.email) : 'Vehicle Owner',
+        customerName: owner ? (owner.displayName || owner.fullName) : 'Vehicle Owner',
         serviceImages: r.serviceImages || [],
         invoiceUrl: r.invoiceUrl || '',
       };
@@ -113,10 +113,8 @@ const getGarageDashboardStats = async (req, res, next) => {
         vehicleModel: v ? `${v.manufacturer} ${v.model}` : 'Unknown Model',
         manufacturingYear: v?.manufacturingYear,
         customerName: owner
-          ? owner.fullName || owner.displayName || owner.email
+          ? owner.displayName || owner.fullName
           : 'Vehicle Owner',
-        customerPhone: owner?.phone,
-        customerEmail: owner?.email,
         date: dateFormatted,
         serviceDate: r.serviceDate,
         status: r.verificationStatus === 'verified' ? 'Verified' : 'Pending',
@@ -129,7 +127,7 @@ const getGarageDashboardStats = async (req, res, next) => {
         workPerformed: r.workPerformed || 'Certified periodic maintenance and inspection completed.',
         partsReplaced: r.partsReplaced || [],
         technicianName: r.technicianName || 'Certified Technician',
-        garageName: r.garageName || userGarageName || 'Verified Workshop Partner',
+        garageName: r.garageName || workshopLabel,
         vehicleId: v?._id,
         serviceImages: r.serviceImages || [],
         invoiceUrl: r.invoiceUrl || '',
@@ -174,12 +172,13 @@ const getGarageDashboardStats = async (req, res, next) => {
         tableRecords,
         garageProfile: {
           id: req.user._id,
-          name: userGarageName || 'Verified Workshop Partner',
+          name: workshopLabel,
+          workshopName: req.user.workshopName || req.user.displayName || req.user.fullName || '',
           email: req.user.email,
           status: req.user.status,
-          city: req.user.city || 'Colombo 05',
-          accreditationNumber: req.user.accreditationNumber || 'BR-03',
-          validUntil: '31 Dec 2026',
+          city: req.user.city || '',
+          businessRegNumber: req.user.businessRegNumber || '',
+          accreditationNumber: req.user.accreditationNumber || '',
         },
       },
     });
@@ -190,27 +189,26 @@ const getGarageDashboardStats = async (req, res, next) => {
 
 // @desc    Get all service records logged by this garage partner
 // @route   GET /api/garage/my-records
-// @access  Private (Garage Only)
+// @access  Private (Active Garage Only)
 const getGarageRecords = async (req, res, next) => {
   try {
+    if (req.user.role === 'garage' && req.user.status !== 'active') {
+      return res.status(403).json({
+        success: false,
+        message: 'Garage account is not active.',
+      });
+    }
+
     const garageId = req.user._id;
-    const userGarageName = (req.user.displayName || req.user.fullName || '').trim();
 
-    const orConditions = [{ garageId }];
-    if (userGarageName) {
-      orConditions.push({ garageName: new RegExp(`^${userGarageName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') });
-    }
-    if (req.user.email === 'garage@gmail.com') {
-      orConditions.push({ garageName: /Perera Auto Works/i });
-    }
-
-    const records = await ServiceRecord.find({ $or: orConditions })
+    // Strict tenant isolation: ONLY query records where garageId === req.user._id
+    const records = await ServiceRecord.find({ garageId })
       .populate({
         path: 'vehicleId',
         select: 'registrationNumber manufacturer model currentMileage vin ownerId fuelType transmission manufacturingYear color',
         populate: {
           path: 'ownerId',
-          select: 'fullName email phone displayName',
+          select: 'fullName displayName',
         },
       })
       .sort({ serviceDate: -1, createdAt: -1 });
@@ -382,7 +380,8 @@ const createQuotation = async (req, res, next) => {
     // Auto-notify vehicle owner of the newly issued service quotation (BR-03, BR-04, FR-06)
     if (vehicle.ownerId) {
       try {
-        const garageName = req.user.displayName || req.user.fullName || 'Perera Auto Works';
+        const garageName =
+      req.user.workshopName || req.user.displayName || req.user.fullName || 'Verified Workshop';
         await Notification.create({
           userId: vehicle.ownerId,
           vehicleId: vehicle._id,
@@ -467,6 +466,12 @@ const createInvoice = async (req, res, next) => {
       totalAmount,
       dueDate,
       notes,
+      serviceDate,
+      mileage,
+      serviceType,
+      technicianName,
+      workPerformed,
+      partsReplaced,
     } = req.body;
 
     if (!vehicleId || typeof vehicleId !== 'string' || !mongoose.Types.ObjectId.isValid(vehicleId)) {
@@ -482,6 +487,124 @@ const createInvoice = async (req, res, next) => {
         success: false,
         message: 'Vehicle not found.',
       });
+    }
+
+    // Strictly validate optional serviceRecordId when supplied (never guess or allow cross-garage/cross-vehicle links)
+    let validatedServiceRecordId = null;
+    let linkedServiceRecord = null;
+    if (serviceRecordId !== undefined && serviceRecordId !== null && String(serviceRecordId).trim() !== '') {
+      const rawRecordId = String(serviceRecordId).trim();
+      if (!mongoose.Types.ObjectId.isValid(rawRecordId)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid serviceRecordId format.',
+        });
+      }
+
+      linkedServiceRecord = await ServiceRecord.findById(rawRecordId);
+      if (!linkedServiceRecord) {
+        return res.status(404).json({
+          success: false,
+          message: 'Referenced service record not found.',
+        });
+      }
+
+      if (String(linkedServiceRecord.vehicleId) !== String(vehicle._id)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Referenced service record does not belong to the selected vehicle.',
+        });
+      }
+
+      if (!linkedServiceRecord.garageId || String(linkedServiceRecord.garageId) !== String(req.user._id)) {
+        return res.status(403).json({
+          success: false,
+          message: 'Access denied. Referenced service record does not belong to your garage.',
+        });
+      }
+
+      if (linkedServiceRecord.recordSource !== 'verified_garage') {
+        return res.status(400).json({
+          success: false,
+          message: 'Only verified garage service records can be linked to an official invoice.',
+        });
+      }
+
+      validatedServiceRecordId = linkedServiceRecord._id;
+    }
+
+    // Validate required structured service fields for QR-importable invoices
+    const effectiveServiceDateRaw =
+      serviceDate !== undefined && serviceDate !== null && String(serviceDate).trim() !== ''
+        ? serviceDate
+        : linkedServiceRecord?.serviceDate;
+    const parsedServiceDate = effectiveServiceDateRaw ? new Date(effectiveServiceDateRaw) : null;
+    if (!parsedServiceDate || Number.isNaN(parsedServiceDate.getTime())) {
+      return res.status(400).json({
+        success: false,
+        message: 'Valid serviceDate is required for verified service invoices.',
+      });
+    }
+
+    const effectiveMileageRaw =
+      mileage !== undefined && mileage !== null && mileage !== ''
+        ? mileage
+        : linkedServiceRecord?.mileage;
+    const parsedMileage =
+      effectiveMileageRaw !== undefined && effectiveMileageRaw !== null && effectiveMileageRaw !== ''
+        ? Number(effectiveMileageRaw)
+        : NaN;
+    if (!Number.isFinite(parsedMileage) || parsedMileage < 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Valid non-negative mileage is required.',
+      });
+    }
+
+    const normalizedServiceType = String(
+      serviceType !== undefined && serviceType !== null && String(serviceType).trim() !== ''
+        ? serviceType
+        : linkedServiceRecord?.serviceType || ''
+    ).trim();
+    if (!normalizedServiceType) {
+      return res.status(400).json({
+        success: false,
+        message: 'Service type is required.',
+      });
+    }
+
+    const normalizedWorkPerformed = String(
+      workPerformed !== undefined && workPerformed !== null && String(workPerformed).trim() !== ''
+        ? workPerformed
+        : linkedServiceRecord?.workPerformed || ''
+    ).trim();
+    if (!normalizedWorkPerformed) {
+      return res.status(400).json({
+        success: false,
+        message: 'Work performed summary is required.',
+      });
+    }
+
+    const normalizedTechnicianName = String(
+      technicianName !== undefined && technicianName !== null
+        ? technicianName
+        : linkedServiceRecord?.technicianName || ''
+    ).trim();
+
+    let sanitizedPartsReplaced = [];
+    if (Array.isArray(partsReplaced)) {
+      sanitizedPartsReplaced = partsReplaced
+        .map((entry) => (typeof entry === 'string' ? entry.trim() : String(entry ?? '').trim()))
+        .filter(Boolean);
+    } else if (typeof partsReplaced === 'string' && partsReplaced.trim()) {
+      sanitizedPartsReplaced = partsReplaced
+        .split(/[\n,]+/)
+        .map((entry) => entry.trim())
+        .filter(Boolean);
+    } else if (linkedServiceRecord && Array.isArray(linkedServiceRecord.partsReplaced)) {
+      sanitizedPartsReplaced = linkedServiceRecord.partsReplaced
+        .map((entry) => String(entry).trim())
+        .filter(Boolean);
     }
 
     const parsedLabour = Number(labourCost);
@@ -549,10 +672,13 @@ const createInvoice = async (req, res, next) => {
     const invoice = await GarageInvoice.create({
       garageId: req.user._id,
       vehicleId: vehicle._id,
-      serviceRecordId:
-        typeof serviceRecordId === 'string' && mongoose.Types.ObjectId.isValid(serviceRecordId)
-          ? serviceRecordId
-          : null,
+      serviceRecordId: validatedServiceRecordId,
+      serviceDate: parsedServiceDate,
+      mileage: parsedMileage,
+      serviceType: normalizedServiceType,
+      technicianName: normalizedTechnicianName,
+      workPerformed: normalizedWorkPerformed,
+      partsReplaced: sanitizedPartsReplaced,
       invoiceNumber,
       items: sanitizedItems,
       labourCost: parsedLabour,
@@ -581,7 +707,8 @@ const createInvoice = async (req, res, next) => {
     // Auto-notify vehicle owner of the newly issued service invoice (BR-03, BR-04, FR-06)
     if (vehicle.ownerId) {
       try {
-        const garageName = req.user.displayName || req.user.fullName || 'Perera Auto Works';
+        const garageName =
+      req.user.workshopName || req.user.displayName || req.user.fullName || 'Verified Workshop';
         await Notification.create({
           userId: vehicle.ownerId,
           vehicleId: vehicle._id,
@@ -606,6 +733,12 @@ const createInvoice = async (req, res, next) => {
       },
     });
   } catch (error) {
+    if (error && error.code === 11000 && error.keyPattern?.serviceRecordId) {
+      return res.status(409).json({
+        success: false,
+        message: 'This service record is already linked to another invoice.',
+      });
+    }
     if (error.name === 'ValidationError') {
       const messages = Object.values(error.errors).map((val) => val.message);
       return res.status(400).json({
@@ -639,56 +772,109 @@ const getInvoices = async (req, res, next) => {
   }
 };
 
-// @desc    Get all registered customer vehicles for verified garage (BR-03)
+// @desc    Get customer vehicles associated with this verified garage (BR-03, tenant-scoped, zero N+1)
 // @route   GET /api/garage/customer-vehicles
-// @access  Private (Verified Garage & Admin)
+// @access  Private (Active Garage Only)
 const getGarageCustomerVehicles = async (req, res, next) => {
   try {
-    // All garages can view and search all registered vehicles on the platform
-    // because any customer can bring their vehicle to any service center across Sri Lanka
-    const vehicles = await Vehicle.find()
-      .populate('ownerId', 'fullName email phone displayName')
+    if (!req.user || req.user.role !== 'garage' || req.user.status !== 'active') {
+      return res.status(403).json({
+        success: false,
+        message: 'Access denied. Only active, verified garage partners can access garage customer vehicles.',
+      });
+    }
+
+    const garageId = req.user._id;
+
+    // Fetch ONLY relations owned by THIS garage in 3 batched queries (eliminates platform-wide scan & N+1)
+    const [garageServices, invoiceVehicleIds, quotationVehicleIds] = await Promise.all([
+      ServiceRecord.find({ garageId })
+        .select('vehicleId serviceType serviceDate totalCost verificationStatus mileage garageName createdAt')
+        .sort({ serviceDate: -1, createdAt: -1 }),
+      GarageInvoice.distinct('vehicleId', { garageId }),
+      Quotation.distinct('vehicleId', { garageId }),
+    ]);
+
+    const relatedVehicleIdSet = new Set();
+    const latestServiceByVehicleId = new Map();
+    const serviceCountByVehicleId = new Map();
+
+    for (const sr of garageServices) {
+      if (!sr || !sr.vehicleId) continue;
+      const vid = String(sr.vehicleId);
+      relatedVehicleIdSet.add(vid);
+      serviceCountByVehicleId.set(vid, (serviceCountByVehicleId.get(vid) || 0) + 1);
+      if (!latestServiceByVehicleId.has(vid)) {
+        latestServiceByVehicleId.set(vid, {
+          serviceType: sr.serviceType,
+          serviceDate: sr.serviceDate,
+          totalCost: sr.totalCost,
+          verificationStatus: sr.verificationStatus,
+          mileage: sr.mileage,
+          garageName: sr.garageName,
+        });
+      }
+    }
+
+    for (const vid of invoiceVehicleIds || []) {
+      if (vid) relatedVehicleIdSet.add(String(vid));
+    }
+    for (const vid of quotationVehicleIds || []) {
+      if (vid) relatedVehicleIdSet.add(String(vid));
+    }
+
+    const relatedVehicleIds = Array.from(relatedVehicleIdSet);
+    if (relatedVehicleIds.length === 0) {
+      return res.status(200).json({
+        success: true,
+        count: 0,
+        data: [],
+        vehicles: [],
+        stats: {
+          vehiclesServiced: 0,
+          verifiedVehicles: 0,
+          pendingOwnerLink: 0,
+          serviceDue: 0,
+        },
+      });
+    }
+
+    const vehicles = await Vehicle.find({ _id: { $in: relatedVehicleIds } })
+      .populate('ownerId', 'fullName displayName')
       .sort({ updatedAt: -1 });
 
-    // For each vehicle, attach latest service record and verified status
-    const vehicleList = await Promise.all(
-      vehicles.map(async (v) => {
-        const latestService = await ServiceRecord.findOne({ vehicleId: v._id })
-          .sort({ serviceDate: -1, createdAt: -1 });
-        const serviceCount = await ServiceRecord.countDocuments({ vehicleId: v._id });
+    const vehicleList = vehicles.map((v) => {
+      const vid = String(v._id);
+      const ownerObj = v.ownerId && typeof v.ownerId === 'object'
+        ? {
+            _id: v.ownerId._id,
+            fullName: v.ownerId.fullName,
+            displayName: v.ownerId.displayName || v.ownerId.fullName,
+          }
+        : null;
 
-        return {
-          _id: v._id,
-          id: v._id,
-          registrationNumber: v.registrationNumber,
-          manufacturer: v.manufacturer,
-          model: v.model,
-          manufacturingYear: v.manufacturingYear,
-          vehicleType: v.vehicleType,
-          fuelType: v.fuelType || 'Hybrid / Petrol',
-          transmission: v.transmission || 'Automatic',
-          color: v.color || 'Pearl White',
-          currentMileage: v.currentMileage,
-          ownerId: v.ownerId,
-          status: v.status || 'Active',
-          serviceCount,
-          latestService: latestService
-            ? {
-                serviceType: latestService.serviceType,
-                serviceDate: latestService.serviceDate,
-                totalCost: latestService.totalCost,
-                verificationStatus: latestService.verificationStatus,
-                mileage: latestService.mileage,
-                garageName: latestService.garageName,
-              }
-            : null,
-        };
-      })
-    );
+      return {
+        _id: v._id,
+        id: v._id,
+        registrationNumber: v.registrationNumber,
+        manufacturer: v.manufacturer,
+        model: v.model,
+        manufacturingYear: v.manufacturingYear,
+        vehicleType: v.vehicleType || '',
+        fuelType: v.fuelType || '',
+        transmission: v.transmission || '',
+        color: v.color || '',
+        currentMileage: v.currentMileage,
+        ownerId: ownerObj,
+        status: v.status || 'Active',
+        serviceCount: serviceCountByVehicleId.get(vid) || 0,
+        latestService: latestServiceByVehicleId.get(vid) || null,
+      };
+    });
 
-    const verifiedCount = vehicleList.filter((v) => v.ownerId).length;
+    const verifiedCount = vehicleList.filter((v) => Boolean(v.ownerId)).length;
     const pendingOwnerCount = vehicleList.filter((v) => !v.ownerId).length;
-    const serviceDueCount = Math.max(1, vehicleList.filter((v) => (v.currentMileage || 0) > 40000).length);
+    const serviceDueCount = vehicleList.filter((v) => (v.currentMileage || 0) > 40000).length;
 
     return res.status(200).json({
       success: true,
@@ -736,11 +922,30 @@ const createGarageExpense = async (req, res, next) => {
     }
 
     const parsedAmount = Number(amount);
-    if (isNaN(parsedAmount) || parsedAmount < 0) {
+    if (!Number.isFinite(parsedAmount) || parsedAmount < 0) {
       return res.status(400).json({
         success: false,
         message: 'Expense amount must be a non-negative number.',
       });
+    }
+
+    const parsedExpenseDate = new Date(expenseDate);
+    if (Number.isNaN(parsedExpenseDate.getTime())) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please provide a valid expense date.',
+      });
+    }
+
+    let validatedServiceRecordId = null;
+    if (serviceRecordId !== undefined && serviceRecordId !== null && String(serviceRecordId).trim() !== '') {
+      if (!mongoose.Types.ObjectId.isValid(serviceRecordId)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid service record ID format.',
+        });
+      }
+      validatedServiceRecordId = serviceRecordId;
     }
 
     let ownerId = null;
@@ -770,12 +975,12 @@ const createGarageExpense = async (req, res, next) => {
       vehicleId: targetVehicleId,
       ownerId,
       garageId: req.user._id,
-      serviceRecordId: serviceRecordId && mongoose.Types.ObjectId.isValid(serviceRecordId) ? serviceRecordId : null,
+      serviceRecordId: validatedServiceRecordId,
       category: String(category).trim(),
       title: String(title).trim(),
       description: description ? String(description).trim() : (reference ? `Ref: ${reference}` : ''),
       amount: parsedAmount,
-      expenseDate: new Date(expenseDate),
+      expenseDate: parsedExpenseDate,
       vendor: vendor ? String(vendor).trim() : '',
       paymentMethod: paymentMethod ? String(paymentMethod).trim() : '',
       receiptUrl: receiptUrl ? String(receiptUrl).trim() : '',
@@ -889,23 +1094,30 @@ const getGarageProfile = async (req, res, next) => {
       });
     }
 
+    const canonicalWorkshopName =
+      user.workshopName || user.displayName || user.fullName || '';
+    const canonicalBusinessRegNumber =
+      user.businessRegNumber || user.businessRegistrationNumber || '';
+
     return res.status(200).json({
       success: true,
       data: {
         profile: {
           id: user._id,
-          fullName: user.fullName || user.displayName || 'Workshop Manager',
-          displayName: user.displayName || user.fullName || 'Verified Workshop Partner',
-          workshopName: user.displayName || user.fullName || 'Verified Workshop Partner',
+          fullName: user.fullName || '',
+          displayName: user.displayName || canonicalWorkshopName,
+          workshopName: canonicalWorkshopName,
           email: user.email,
-          phone: user.phone || '+94 77 000 1234',
+          phone: user.phone || '',
           role: 'Garage administrator',
-          status: user.status || 'active',
-          garageIdentifier: user.accreditationNumber || 'BR-03',
-          validThrough: '31 Dec 2026',
+          status: user.status || 'pending',
+          accreditationNumber: user.accreditationNumber || '',
+          garageIdentifier: user.accreditationNumber || '',
+          validThrough: '',
           registrationType: 'Verified Garage Partner',
-          businessRegistrationNumber: user.businessRegistrationNumber || 'PV-PAW-2024-0318',
-          city: user.city || 'Colombo 05, Western Province',
+          businessRegNumber: canonicalBusinessRegNumber,
+          businessRegistrationNumber: canonicalBusinessRegNumber,
+          city: user.city || '',
         },
       },
     });
@@ -919,7 +1131,15 @@ const getGarageProfile = async (req, res, next) => {
 // @access  Private (Garage Only)
 const updateGarageProfile = async (req, res, next) => {
   try {
-    const { fullName, displayName, phone, city } = req.body;
+    const {
+      fullName,
+      displayName,
+      workshopName,
+      businessRegNumber,
+      businessRegistrationNumber,
+      phone,
+      city,
+    } = req.body;
     const user = await User.findById(req.user._id);
 
     if (!user) {
@@ -929,10 +1149,18 @@ const updateGarageProfile = async (req, res, next) => {
       });
     }
 
-    if (fullName) user.fullName = fullName.trim();
-    if (displayName) user.displayName = displayName.trim();
-    if (phone) user.phone = phone.trim();
-    if (city) user.city = city.trim();
+    if (fullName) user.fullName = String(fullName).trim();
+    if (displayName) user.displayName = String(displayName).trim();
+    if (workshopName) {
+      user.workshopName = String(workshopName).trim();
+      if (!displayName) user.displayName = user.workshopName;
+    }
+    const incomingBrn = businessRegNumber ?? businessRegistrationNumber;
+    if (incomingBrn !== undefined) {
+      user.businessRegNumber = String(incomingBrn).trim();
+    }
+    if (phone) user.phone = String(phone).trim();
+    if (city !== undefined) user.city = String(city).trim();
 
     await user.save();
 
@@ -944,6 +1172,9 @@ const updateGarageProfile = async (req, res, next) => {
           id: user._id,
           fullName: user.fullName,
           displayName: user.displayName,
+          workshopName: user.workshopName || user.displayName || '',
+          businessRegNumber: user.businessRegNumber || '',
+          accreditationNumber: user.accreditationNumber || '',
           email: user.email,
           phone: user.phone,
           city: user.city,

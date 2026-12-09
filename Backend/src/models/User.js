@@ -42,10 +42,38 @@ const userSchema = new mongoose.Schema(
         return this.role === 'garage' ? 'pending' : 'active';
       },
     },
+    tokenVersion: {
+      type: Number,
+      default: 0,
+    },
     displayName: {
       type: String,
       trim: true,
       default: '',
+    },
+    workshopName: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    businessRegNumber: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    accreditationNumber: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    rejectionReason: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    verifiedAt: {
+      type: Date,
+      default: null,
     },
     preferredLanguage: {
       type: String,

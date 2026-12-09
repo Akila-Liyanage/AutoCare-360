@@ -3,8 +3,110 @@ const fs = require('fs');
 const mongoose = require('mongoose');
 const Vehicle = require('../models/Vehicle');
 const AuditLog = require('../models/AuditLog');
+const {
+  ALLOWED_IMAGE_EXTENSIONS,
+  resolveSafeStoredFilePath,
+  containsFilesystemPath,
+  safeUnlink,
+} = require('../utils/uploadSecurity');
 
+const VEHICLE_UPLOAD_DIR = path.join(__dirname, '../../uploads/vehicles');
 const currentYear = new Date().getFullYear();
+
+const getVehicleOwnerTag = (ownerId) => String(ownerId || '').replace(/[^a-f0-9]/gi, '');
+
+/**
+ * Validates that a client-supplied vehicle imageUrl is either empty or an existing server-uploaded
+ * vehicle image owned by the authenticated user (prevents forged/cross-user path injection).
+ */
+const validateClientVehicleImageUrl = (rawImageUrl, ownerId) => {
+  if (rawImageUrl === undefined || rawImageUrl === null) {
+    return { valid: true, normalizedUrl: '' };
+  }
+  if (typeof rawImageUrl !== 'string') {
+    return { valid: false, message: 'Invalid vehicle image URL format.' };
+  }
+  const trimmed = rawImageUrl.trim();
+  if (!trimmed) {
+    return { valid: true, normalizedUrl: '' };
+  }
+  if (trimmed.startsWith('data:') || trimmed.length > 2048 || containsFilesystemPath(trimmed)) {
+    return {
+      valid: false,
+      message: 'Direct base64/data URLs or filesystem paths are not supported. Please upload a vehicle image file.',
+    };
+  }
+
+  const match = trimmed.match(/^\/(?:uploads\/vehicles|api\/vehicles\/images)\/([^/?#]+)$/);
+  if (!match) {
+    return {
+      valid: false,
+      message: 'Vehicle image must be uploaded through the authorized vehicle image upload endpoint.',
+    };
+  }
+
+  const filename = match[1];
+  const ownerTag = getVehicleOwnerTag(ownerId);
+  if (!ownerTag || !filename.startsWith(`vehicle-${ownerTag}-`)) {
+    return {
+      valid: false,
+      message: 'Access denied. Vehicle image path does not belong to the authenticated owner.',
+    };
+  }
+
+  const resolved = resolveSafeStoredFilePath(
+    VEHICLE_UPLOAD_DIR,
+    filename,
+    ALLOWED_IMAGE_EXTENSIONS
+  );
+  if (!resolved.valid) {
+    return {
+      valid: false,
+      message: 'Referenced uploaded vehicle image could not be verified on server storage.',
+    };
+  }
+
+  return { valid: true, normalizedUrl: `/uploads/vehicles/${resolved.safeFilename}` };
+};
+
+/**
+ * Safely unlinks ONLY an existing local vehicle image stored on the authorized vehicle DB record
+ * and strictly contained inside VEHICLE_UPLOAD_DIR without belonging to another owner.
+ */
+const safeUnlinkStoredVehicleImage = async (storedImageUrl, ownerId, vehicleId, skipFilePath = null) => {
+  if (!storedImageUrl || typeof storedImageUrl !== 'string') return;
+  const match = storedImageUrl.trim().match(/^\/(?:uploads\/vehicles|api\/vehicles\/images)\/([^/?#]+)$/);
+  if (!match) return;
+
+  const oldFilename = match[1];
+  const ownerTag = getVehicleOwnerTag(ownerId);
+
+  // If filename carries an owner tag (24-hex ObjectId), it MUST match this owner
+  const taggedMatch = oldFilename.match(/^vehicle-([a-f0-9]{24})-/i);
+  if (taggedMatch && taggedMatch[1].toLowerCase() !== ownerTag.toLowerCase()) {
+    return;
+  }
+
+  const resolved = resolveSafeStoredFilePath(
+    VEHICLE_UPLOAD_DIR,
+    oldFilename,
+    ALLOWED_IMAGE_EXTENSIONS
+  );
+  if (!resolved.valid || (skipFilePath && resolved.filePath === skipFilePath)) {
+    return;
+  }
+
+  // Never delete a file if any other vehicle record still references it
+  if (typeof Vehicle.exists === 'function') {
+    const sharedByOther = await Vehicle.exists({
+      _id: { $ne: vehicleId },
+      imageUrl: storedImageUrl.trim(),
+    });
+    if (sharedByOther) return;
+  }
+
+  safeUnlink(resolved.filePath);
+};
 
 // Helper to remove temporary uploaded file on validation/operation failure
 const cleanupUploadedFile = (file) => {
@@ -103,21 +205,21 @@ const createVehicle = async (req, res, next) => {
       });
     }
 
-    // Determine final image URL: uploaded file takes highest priority, then imageUrl body param
+    // Determine final image URL: verified upload middleware takes priority; never trust forged paths
     let finalImageUrl = '';
     if (req.file) {
-      finalImageUrl = `/uploads/vehicles/${req.file.filename}`;
-    } else if (imageUrl) {
-      finalImageUrl = String(imageUrl).trim();
-    }
-
-    // Reject direct base64 / data URLs or oversized imageUrl strings
-    if (finalImageUrl && (finalImageUrl.startsWith('data:') || finalImageUrl.length > 2048)) {
-      cleanupUploadedFile(req.file);
-      return res.status(400).json({
-        success: false,
-        message: 'Direct base64/data URL image persistence is not supported. Please provide a valid image URL.',
-      });
+      const safeUploadedName = path.basename(String(req.file.filename));
+      finalImageUrl = `/uploads/vehicles/${safeUploadedName}`;
+    } else if (imageUrl !== undefined && String(imageUrl).trim() !== '') {
+      const check = validateClientVehicleImageUrl(imageUrl, req.user._id);
+      if (!check.valid) {
+        cleanupUploadedFile(req.file);
+        return res.status(400).json({
+          success: false,
+          message: check.message,
+        });
+      }
+      finalImageUrl = check.normalizedUrl;
     }
 
     // Persist vehicle tied strictly to the authenticated owner
@@ -205,7 +307,18 @@ const getVehicleById = async (req, res, next) => {
       });
     }
 
-    const vehicle = await Vehicle.findById(id).populate('ownerId', 'fullName email phone');
+    if (req.user.role === 'garage' && req.user.status !== 'active') {
+      return res.status(403).json({
+        success: false,
+        message: 'Garage account is not active.',
+      });
+    }
+
+    // Minimize Owner PII returned to Garages (omit email/phone); Owners and Admins retain full contact fields
+    const ownerSelect =
+      req.user.role === 'garage' ? 'fullName displayName' : 'fullName displayName email phone';
+
+    const vehicle = await Vehicle.findById(id).populate('ownerId', ownerSelect);
 
     if (!vehicle) {
       return res.status(404).json({
@@ -214,10 +327,17 @@ const getVehicleById = async (req, res, next) => {
       });
     }
 
-    // Tenant isolation: Owner can only access their own vehicle; verified garages and admins can inspect
+    // Tenant isolation: Owner can only access their own vehicle; active garages and admins can inspect
     const isOwner = req.user.role === 'owner';
     const ownerIdStr = vehicle.ownerId?._id ? vehicle.ownerId._id.toString() : vehicle.ownerId?.toString();
     if (isOwner && ownerIdStr !== req.user._id.toString()) {
+      return res.status(403).json({
+        success: false,
+        message: 'Access denied. You do not have permission to view this vehicle passport.',
+      });
+    }
+
+    if (!['owner', 'garage', 'admin'].includes(req.user.role)) {
       return res.status(403).json({
         success: false,
         message: 'Access denied. You do not have permission to view this vehicle passport.',
@@ -334,16 +454,49 @@ const updateVehicle = async (req, res, next) => {
       vehicle.registrationJurisdiction = String(req.body.registrationJurisdiction).trim();
     }
     if (req.body.insuranceExpiryDate !== undefined) {
-      vehicle.insuranceExpiryDate = req.body.insuranceExpiryDate ? new Date(req.body.insuranceExpiryDate) : null;
+      if (req.body.insuranceExpiryDate) {
+        const d = new Date(req.body.insuranceExpiryDate);
+        if (Number.isNaN(d.getTime())) {
+          return res.status(400).json({
+            success: false,
+            message: 'Invalid insuranceExpiryDate format.',
+          });
+        }
+        vehicle.insuranceExpiryDate = d;
+      } else {
+        vehicle.insuranceExpiryDate = null;
+      }
     }
     if (req.body.insuranceCompany !== undefined) {
       vehicle.insuranceCompany = String(req.body.insuranceCompany).trim();
     }
     if (req.body.revenueLicenseExpiryDate !== undefined) {
-      vehicle.revenueLicenseExpiryDate = req.body.revenueLicenseExpiryDate ? new Date(req.body.revenueLicenseExpiryDate) : null;
+      if (req.body.revenueLicenseExpiryDate) {
+        const d = new Date(req.body.revenueLicenseExpiryDate);
+        if (Number.isNaN(d.getTime())) {
+          return res.status(400).json({
+            success: false,
+            message: 'Invalid revenueLicenseExpiryDate format.',
+          });
+        }
+        vehicle.revenueLicenseExpiryDate = d;
+      } else {
+        vehicle.revenueLicenseExpiryDate = null;
+      }
     }
     if (req.body.emissionTestExpiryDate !== undefined) {
-      vehicle.emissionTestExpiryDate = req.body.emissionTestExpiryDate ? new Date(req.body.emissionTestExpiryDate) : null;
+      if (req.body.emissionTestExpiryDate) {
+        const d = new Date(req.body.emissionTestExpiryDate);
+        if (Number.isNaN(d.getTime())) {
+          return res.status(400).json({
+            success: false,
+            message: 'Invalid emissionTestExpiryDate format.',
+          });
+        }
+        vehicle.emissionTestExpiryDate = d;
+      } else {
+        vehicle.emissionTestExpiryDate = null;
+      }
     }
     if (req.body.emissionTestCompany !== undefined) {
       vehicle.emissionTestCompany = String(req.body.emissionTestCompany).trim();
@@ -352,21 +505,44 @@ const updateVehicle = async (req, res, next) => {
       vehicle.status = req.body.status;
     }
     if (req.file) {
-      // Clean up previous uploaded image if one existed
-      if (vehicle.imageUrl && vehicle.imageUrl.includes('/uploads/vehicles/')) {
-        try {
-          const oldFilename = path.basename(vehicle.imageUrl);
-          const oldFilePath = path.join(__dirname, '../../uploads/vehicles', oldFilename);
-          if (fs.existsSync(oldFilePath)) {
-            fs.unlinkSync(oldFilePath);
-          }
-        } catch (cleanErr) {
-          console.warn('[Vehicle Photo Cleanup Notice]:', cleanErr.message);
-        }
+      const newFilename = path.basename(String(req.file.filename));
+      const newResolved = resolveSafeStoredFilePath(
+        VEHICLE_UPLOAD_DIR,
+        newFilename,
+        ALLOWED_IMAGE_EXTENSIONS
+      );
+      if (!newResolved.valid) {
+        cleanupUploadedFile(req.file);
+        return res.status(400).json({
+          success: false,
+          message: 'Uploaded vehicle image failed path verification.',
+        });
       }
-      vehicle.imageUrl = `/uploads/vehicles/${req.file.filename}`;
+      // Clean up ONLY the previous image stored on this authorized vehicle DB record
+      await safeUnlinkStoredVehicleImage(
+        vehicle.imageUrl,
+        req.user._id,
+        vehicle._id,
+        newResolved.filePath
+      );
+      vehicle.imageUrl = `/uploads/vehicles/${newFilename}`;
     } else if (req.body.imageUrl !== undefined) {
-      vehicle.imageUrl = req.body.imageUrl;
+      const trimmedReqImg = req.body.imageUrl === null ? '' : String(req.body.imageUrl).trim();
+      const currentDbImg = (vehicle.imageUrl || '').trim();
+      if (trimmedReqImg === '') {
+        await safeUnlinkStoredVehicleImage(currentDbImg, req.user._id, vehicle._id);
+        vehicle.imageUrl = '';
+      } else if (trimmedReqImg !== currentDbImg) {
+        const check = validateClientVehicleImageUrl(trimmedReqImg, req.user._id);
+        if (!check.valid) {
+          return res.status(400).json({
+            success: false,
+            message: check.message,
+          });
+        }
+        await safeUnlinkStoredVehicleImage(currentDbImg, req.user._id, vehicle._id);
+        vehicle.imageUrl = check.normalizedUrl;
+      }
     }
     if (req.body.lastServiceDate !== undefined) {
       vehicle.lastServiceDate = req.body.lastServiceDate;
@@ -769,20 +945,29 @@ const updateVehiclePhoto = async (req, res, next) => {
       });
     }
 
-    // Clean up previous uploaded image if one existed locally
-    if (vehicle.imageUrl && vehicle.imageUrl.includes('/uploads/vehicles/')) {
-      try {
-        const oldFilename = path.basename(vehicle.imageUrl);
-        const oldFilePath = path.join(__dirname, '../../uploads/vehicles', oldFilename);
-        if (fs.existsSync(oldFilePath)) {
-          fs.unlinkSync(oldFilePath);
-        }
-      } catch (cleanErr) {
-        console.warn('[Vehicle Photo Cleanup Notice]:', cleanErr.message);
-      }
+    const newFilename = path.basename(String(req.file.filename));
+    const newResolved = resolveSafeStoredFilePath(
+      VEHICLE_UPLOAD_DIR,
+      newFilename,
+      ALLOWED_IMAGE_EXTENSIONS
+    );
+    if (!newResolved.valid) {
+      cleanupUploadedFile(req.file);
+      return res.status(400).json({
+        success: false,
+        message: 'Uploaded vehicle image failed path verification.',
+      });
     }
 
-    const imageUrl = `/uploads/vehicles/${req.file.filename}`;
+    // Clean up ONLY the previous image stored on this authorized vehicle DB record
+    await safeUnlinkStoredVehicleImage(
+      vehicle.imageUrl,
+      req.user._id,
+      vehicle._id,
+      newResolved.filePath
+    );
+
+    const imageUrl = `/uploads/vehicles/${newFilename}`;
     vehicle.imageUrl = imageUrl;
     await vehicle.save();
 
@@ -802,7 +987,8 @@ const updateVehiclePhoto = async (req, res, next) => {
   }
 };
 
-const QUOTATION_STATUS_ENUM = ['draft', 'sent', 'accepted', 'declined', 'expired'];
+const QUOTATION_STATUS_ENUM = ['draft', 'sent', 'accepted', 'declined', 'expired', 'cancelled'];
+const GARAGE_QUOTATION_STATUS_ENUM = ['draft', 'sent', 'cancelled', 'expired'];
 const OWNER_QUOTATION_STATUS_ENUM = ['accepted', 'declined'];
 
 // @desc    Get quotations for a specific vehicle passport (BR-03, Role-scoped: Owner, Active Garage, Admin)
@@ -937,6 +1123,14 @@ const updateQuotationStatus = async (req, res, next) => {
         return res.status(403).json({
           success: false,
           message: 'Access denied. Garages can only update status for their own quotations.',
+        });
+      }
+
+      if (!GARAGE_QUOTATION_STATUS_ENUM.includes(status)) {
+        return res.status(403).json({
+          success: false,
+          message:
+            'Access denied. Garages cannot mark quotations as accepted or declined on behalf of the vehicle owner.',
         });
       }
     } else if (role === 'owner') {

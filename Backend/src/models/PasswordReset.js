@@ -13,13 +13,32 @@ const passwordResetSchema = new mongoose.Schema(
       type: String,
       required: true,
     },
-    resetToken: {
+    tokenHash: {
       type: String,
       default: null,
+      index: true,
+    },
+    attempts: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    maxAttempts: {
+      type: Number,
+      default: 5,
+      min: 1,
     },
     isVerified: {
       type: Boolean,
       default: false,
+    },
+    lockedAt: {
+      type: Date,
+      default: null,
+    },
+    usedAt: {
+      type: Date,
+      default: null,
     },
     expiresAt: {
       type: Date,

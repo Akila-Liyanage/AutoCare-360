@@ -62,6 +62,16 @@ const serviceRecordSchema = new mongoose.Schema(
       default: 0,
       min: [0, 'Total cost cannot be negative'],
     },
+    invoiceId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'GarageInvoice',
+      default: null,
+    },
+    invoiceNumber: {
+      type: String,
+      trim: true,
+      default: '',
+    },
     invoiceUrl: {
       type: String,
       trim: true,
@@ -100,6 +110,15 @@ const serviceRecordSchema = new mongoose.Schema(
 
 // Compound index for querying vehicle maintenance history in reverse chronological order
 serviceRecordSchema.index({ vehicleId: 1, serviceDate: -1 });
+
+// Partial unique index enforcing 1:1 invoice -> verified ServiceRecord (null/legacy records remain valid)
+serviceRecordSchema.index(
+  { invoiceId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { invoiceId: { $type: 'objectId' } },
+  }
+);
 
 const ServiceRecord = mongoose.model('ServiceRecord', serviceRecordSchema);
 

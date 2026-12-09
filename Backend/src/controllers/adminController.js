@@ -5,6 +5,8 @@ const ServiceRecord = require('../models/ServiceRecord');
 const AuditLog = require('../models/AuditLog');
 const Expense = require('../models/Expense');
 
+const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 // @desc    Get system-wide platform statistics
 // @route   GET /api/admin/stats
 // @access  Private (Admin Only)
@@ -58,10 +60,28 @@ const getAdminStats = async (req, res, next) => {
 // @access  Private (Admin Only)
 const getGarages = async (req, res, next) => {
   try {
-    const { status } = req.query;
+    const { status, search } = req.query;
     const filter = { role: 'garage' };
-    if (status) {
+    if (status && status !== 'all') {
+      if (!['pending', 'active', 'suspended'].includes(status)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid status filter. Must be pending, active, or suspended.',
+        });
+      }
       filter.status = status;
+    }
+    if (search && String(search).trim()) {
+      const regex = new RegExp(escapeRegex(String(search).trim()), 'i');
+      filter.$or = [
+        { fullName: regex },
+        { displayName: regex },
+        { workshopName: regex },
+        { email: regex },
+        { phone: regex },
+        { businessRegNumber: regex },
+        { city: regex },
+      ];
     }
 
     const garages = await User.find(filter)
@@ -103,6 +123,8 @@ const verifyGarage = async (req, res, next) => {
     }
 
     garage.status = 'active';
+    garage.rejectionReason = '';
+    garage.verifiedAt = new Date();
     await garage.save();
 
     // Log admin action to AuditLog
@@ -144,7 +166,14 @@ const verifyGarage = async (req, res, next) => {
 const updateGarageStatus = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const { status } = req.body;
+    const { status, reason, rejectionReason } = req.body;
+
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid garage ID format.',
+      });
+    }
 
     if (!['active', 'pending', 'suspended'].includes(status)) {
       return res.status(400).json({
@@ -152,6 +181,15 @@ const updateGarageStatus = async (req, res, next) => {
         message: 'Invalid status value. Must be active, pending, or suspended.',
       });
     }
+
+    const rawReason = rejectionReason !== undefined ? rejectionReason : reason;
+    if (rawReason !== undefined && typeof rawReason !== 'string') {
+      return res.status(400).json({
+        success: false,
+        message: 'Rejection reason must be a string.',
+      });
+    }
+    const sanitizedReason = typeof rawReason === 'string' ? rawReason.trim().slice(0, 500) : '';
 
     const garage = await User.findOne({ _id: id, role: 'garage' });
     if (!garage) {
@@ -162,6 +200,14 @@ const updateGarageStatus = async (req, res, next) => {
     }
 
     garage.status = status;
+    if (status === 'suspended') {
+      if (sanitizedReason) {
+        garage.rejectionReason = sanitizedReason;
+      }
+    } else if (status === 'active') {
+      garage.rejectionReason = '';
+      garage.verifiedAt = new Date();
+    }
     await garage.save();
 
     await AuditLog.create({
@@ -171,7 +217,11 @@ const updateGarageStatus = async (req, res, next) => {
       actorName: req.user.fullName,
       recipientInfo: garage.email,
       status: 'success',
-      details: { garageId: garage._id, newStatus: status },
+      details: {
+        garageId: garage._id,
+        newStatus: status,
+        ...(sanitizedReason ? { rejectionReason: sanitizedReason } : {}),
+      },
     });
 
     return res.status(200).json({
@@ -191,13 +241,20 @@ const getAuditLogs = async (req, res, next) => {
   try {
     const { action, vehicleId, limit = 50, page = 1 } = req.query;
     const filter = {};
-    if (action) filter.action = action;
-    if (vehicleId && mongoose.Types.ObjectId.isValid(vehicleId)) {
+    if (action) filter.action = String(action).trim();
+    if (vehicleId !== undefined && vehicleId !== '') {
+      if (!mongoose.Types.ObjectId.isValid(vehicleId)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid vehicle ID format.',
+        });
+      }
       filter.vehicleId = vehicleId;
     }
 
-    const limitNum = Math.min(Number(limit) || 50, 100);
-    const skip = (Number(page) - 1) * limitNum;
+    const pageNum = Math.max(1, parseInt(page, 10) || 1);
+    const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10) || 50));
+    const skip = (pageNum - 1) * limitNum;
 
     const [logs, total] = await Promise.all([
       AuditLog.find(filter)
@@ -211,7 +268,7 @@ const getAuditLogs = async (req, res, next) => {
     return res.status(200).json({
       success: true,
       total,
-      page: Number(page),
+      page: pageNum,
       totalPages: Math.ceil(total / limitNum),
       data: {
         logs,
@@ -222,29 +279,107 @@ const getAuditLogs = async (req, res, next) => {
   }
 };
 
+const ALLOWED_ADMIN_USER_ROLES = ['owner', 'garage', 'admin', 'all'];
+const ALLOWED_ADMIN_USER_STATUSES = ['active', 'pending', 'suspended', 'all'];
+const ALLOWED_ADMIN_USER_SORTS = ['newest', 'oldest', 'name_asc', 'name_desc', 'vehicles_desc'];
+
 // @desc    Get all users with search, role/status filtering, and pagination
 // @route   GET /api/admin/users
 // @access  Private (Admin Only)
 const getAllUsers = async (req, res, next) => {
   try {
-    const { role, status, search, sort = 'newest', page = 1, limit = 50 } = req.query;
+    const { role, status, search, sort = 'newest', page = '1', limit = '50' } = req.query;
     const filter = {};
-    if (role && role !== 'all') {
-      filter.role = role;
+
+    if (role !== undefined && role !== '') {
+      if (typeof role !== 'string' || !ALLOWED_ADMIN_USER_ROLES.includes(role.trim())) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid role filter. Must be one of: owner, garage, admin, or all.',
+        });
+      }
+      const cleanRole = role.trim();
+      if (cleanRole !== 'all') {
+        filter.role = cleanRole;
+      }
     }
-    if (status && status !== 'all') {
-      filter.status = status;
+
+    if (status !== undefined && status !== '') {
+      if (typeof status !== 'string' || !ALLOWED_ADMIN_USER_STATUSES.includes(status.trim())) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid status filter. Must be one of: active, pending, suspended, or all.',
+        });
+      }
+      const cleanStatus = status.trim();
+      if (cleanStatus !== 'all') {
+        filter.status = cleanStatus;
+      }
     }
-    if (search && search.trim()) {
+
+    if (search !== undefined && search !== '') {
+      if (typeof search !== 'string' || search.length > 100) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid search query. Must be a string up to 100 characters.',
+        });
+      }
       const q = search.trim();
-      const regex = new RegExp(q, 'i');
-      filter.$or = [
-        { fullName: regex },
-        { email: regex },
-        { phone: regex },
-        { displayName: regex },
-        { city: regex },
-      ];
+      if (q) {
+        const regex = new RegExp(escapeRegex(q), 'i');
+        filter.$or = [
+          { fullName: regex },
+          { email: regex },
+          { phone: regex },
+          { displayName: regex },
+          { city: regex },
+        ];
+      }
+    }
+
+    if (sort !== undefined && sort !== '') {
+      if (typeof sort !== 'string' || !ALLOWED_ADMIN_USER_SORTS.includes(sort.trim())) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid sort option.',
+        });
+      }
+    }
+
+    const pageStr = String(page).trim();
+    const limitStr = String(limit).trim();
+    if (
+      (typeof page !== 'string' && typeof page !== 'number') ||
+      !/^\d+$/.test(pageStr)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid page parameter. Must be a positive integer.',
+      });
+    }
+    if (
+      (typeof limit !== 'string' && typeof limit !== 'number') ||
+      !/^\d+$/.test(limitStr)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid limit parameter. Must be an integer between 1 and 100.',
+      });
+    }
+
+    const pageNum = parseInt(pageStr, 10);
+    const limitNum = parseInt(limitStr, 10);
+    if (pageNum < 1 || pageNum > 10000) {
+      return res.status(400).json({
+        success: false,
+        message: 'Page parameter must be between 1 and 10000.',
+      });
+    }
+    if (limitNum < 1 || limitNum > 100) {
+      return res.status(400).json({
+        success: false,
+        message: 'Limit parameter must be between 1 and 100.',
+      });
     }
 
     const sortOptions = {};
@@ -254,8 +389,6 @@ const getAllUsers = async (req, res, next) => {
     else if (sort === 'name_desc') sortOptions.fullName = -1;
     else sortOptions.createdAt = -1;
 
-    const pageNum = Math.max(1, parseInt(page, 10) || 1);
-    const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10) || 50));
     const skip = (pageNum - 1) * limitNum;
 
     const [users, totalCount] = await Promise.all([
@@ -308,6 +441,13 @@ const createUser = async (req, res, next) => {
       return res.status(400).json({
         success: false,
         message: 'Full name, email, phone, and password are required.',
+      });
+    }
+
+    if (typeof password !== 'string' || password.length < 8) {
+      return res.status(400).json({
+        success: false,
+        message: 'Password must be at least 8 characters long.',
       });
     }
 
@@ -378,6 +518,13 @@ const updateUserStatus = async (req, res, next) => {
     const { id } = req.params;
     const { status, reason } = req.body;
 
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid user ID format.',
+      });
+    }
+
     if (!['active', 'pending', 'suspended'].includes(status)) {
       return res.status(400).json({
         success: false,
@@ -393,10 +540,10 @@ const updateUserStatus = async (req, res, next) => {
       });
     }
 
-    if (user._id.toString() === req.user._id.toString() && status === 'suspended') {
+    if (user._id.toString() === req.user._id.toString() && status !== 'active') {
       return res.status(400).json({
         success: false,
-        message: 'You cannot suspend your own administrative account.',
+        message: 'You cannot suspend or deactivate your own administrative account.',
       });
     }
 
@@ -446,6 +593,13 @@ const updateUserRole = async (req, res, next) => {
     const { id } = req.params;
     const { role } = req.body;
 
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid user ID format.',
+      });
+    }
+
     if (!['owner', 'garage', 'admin'].includes(role)) {
       return res.status(400).json({
         success: false,
@@ -458,6 +612,13 @@ const updateUserRole = async (req, res, next) => {
       return res.status(404).json({
         success: false,
         message: 'User not found.',
+      });
+    }
+
+    if (user._id.toString() === req.user._id.toString() && role !== 'admin') {
+      return res.status(400).json({
+        success: false,
+        message: 'You cannot demote your own administrative account.',
       });
     }
 
@@ -504,6 +665,14 @@ const updateUserRole = async (req, res, next) => {
 const deleteUser = async (req, res, next) => {
   try {
     const { id } = req.params;
+
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid user ID format.',
+      });
+    }
+
     const user = await User.findById(id);
     if (!user) {
       return res.status(404).json({
@@ -588,9 +757,9 @@ const getUserAnalytics = async (req, res, next) => {
           pendingUsers,
           suspendedUsers,
           totalVehicles,
-          avgVehiclesPerOwner: totalOwners > 0 ? (totalVehicles / totalOwners).toFixed(1) : '1.8',
-          activityRate: totalUsers > 0 ? `${Math.round((activeUsers / totalUsers) * 100)}%` : '92%',
-          growthRate: '+18.4%',
+          avgVehiclesPerOwner: totalOwners > 0 ? (totalVehicles / totalOwners).toFixed(1) : '0.0',
+          activityRate: totalUsers > 0 ? `${Math.round((activeUsers / totalUsers) * 100)}%` : '0%',
+          growthRate: totalUsers > 0 ? 'Live' : 'N/A',
         },
         cityStats: cityStats.map((c) => ({ city: c._id, count: c.count })),
       },

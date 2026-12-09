@@ -2,6 +2,8 @@ const mongoose = require('mongoose');
 const Vehicle = require('../models/Vehicle');
 const ServiceRecord = require('../models/ServiceRecord');
 const VehicleDocument = require('../models/VehicleDocument');
+const Quotation = require('../models/Quotation');
+const GarageInvoice = require('../models/GarageInvoice');
 
 // @desc    Calculate and generate AI Vehicle Health Assessment & Trust Score (BR-09, FR-10)
 // @route   GET /api/vehicles/:id/health-score
@@ -25,19 +27,54 @@ const getVehicleHealthScore = async (req, res, next) => {
       });
     }
 
-    // Owner authorization: owners can only view for vehicles they own; garages/admins can inspect
-    if (req.user.role === 'owner' && vehicle.ownerId.toString() !== req.user._id.toString()) {
+    // Role-based authorization:
+    // - Owner: must own the vehicle
+    // - Garage: must be active AND have a real service/quotation/invoice relationship with this vehicle
+    // - Admin: allowed
+    if (req.user.role === 'owner') {
+      if (!vehicle.ownerId || vehicle.ownerId.toString() !== req.user._id.toString()) {
+        return res.status(403).json({
+          success: false,
+          message: 'Access denied. You do not have permission to view this vehicle health assessment.',
+        });
+      }
+    } else if (req.user.role === 'garage') {
+      if (req.user.status !== 'active') {
+        return res.status(403).json({
+          success: false,
+          message: 'Garage account is not active.',
+        });
+      }
+
+      const [hasService, hasQuotation, hasInvoice] = await Promise.all([
+        ServiceRecord.exists({ vehicleId: vehicle._id, garageId: req.user._id }),
+        Quotation.exists({ vehicleId: vehicle._id, garageId: req.user._id }),
+        GarageInvoice.exists({ vehicleId: vehicle._id, garageId: req.user._id }),
+      ]);
+
+      if (!hasService && !hasQuotation && !hasInvoice) {
+        return res.status(403).json({
+          success: false,
+          message: 'Access denied. Garages can only view health assessments for vehicles they have serviced or quoted.',
+        });
+      }
+    } else if (req.user.role !== 'admin') {
       return res.status(403).json({
         success: false,
         message: 'Access denied. You do not have permission to view this vehicle health assessment.',
       });
     }
 
-    // Fetch all service records and active documents
-    const [records, documents] = await Promise.all([
+    // Fetch all service records and documents (VehicleDocument has no `status` field; filter by real `expiryDate`)
+    const [records, allDocuments] = await Promise.all([
       ServiceRecord.find({ vehicleId: vehicle._id }).sort({ serviceDate: 1 }),
-      VehicleDocument.find({ vehicleId: vehicle._id, status: 'active' }),
+      VehicleDocument.find({ vehicleId: vehicle._id }),
     ]);
+
+    const nowForDocs = new Date();
+    const documents = allDocuments.filter(
+      (doc) => !doc.expiryDate || new Date(doc.expiryDate) > nowForDocs
+    );
 
     const totalRecords = records.length;
     let trustScore = 100;

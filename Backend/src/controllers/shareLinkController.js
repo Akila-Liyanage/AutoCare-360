@@ -594,7 +594,10 @@ const serializePublicServiceRecord = (record, includeFullDetails) => {
   };
 
   if (includeFullDetails) {
-    base.cost = record.cost;
+    const resolvedTotalCost =
+      record.totalCost !== undefined && record.totalCost !== null ? record.totalCost : null;
+    base.totalCost = resolvedTotalCost;
+    base.cost = resolvedTotalCost;
     if (record.partsReplaced !== undefined) {
       base.partsReplaced = record.partsReplaced;
     }

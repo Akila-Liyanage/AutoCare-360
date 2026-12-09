@@ -8,11 +8,12 @@ const {
   deleteExpense,
   getExpenseSummary,
 } = require('../controllers/expenseController');
-const { protect, authorize } = require('../middlewares/authMiddleware');
+const { protect, authorize, requireActiveGarageIfGarage } = require('../middlewares/authMiddleware');
 
-// All expense endpoints require an authenticated session and recognized role
+// All expense endpoints require an authenticated session, recognized role, and active garage status for garage callers
 router.use(protect);
 router.use(authorize('owner', 'garage', 'admin'));
+router.use(requireActiveGarageIfGarage);
 
 // Summary analytics endpoint (registered before /:id to prevent route shadowing)
 router.get('/summary', getExpenseSummary);

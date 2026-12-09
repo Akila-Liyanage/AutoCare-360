@@ -267,15 +267,35 @@ const getVehicleExpenses = async (req, res, next) => {
       });
     }
 
-    // Owner authorization: owners can view expenses only for their own vehicle
-    if (req.user.role === 'owner' && vehicle.ownerId.toString() !== req.user._id.toString()) {
+    // Role-based tenant isolation
+    const queryFilter = { vehicleId: targetVehicleId };
+
+    if (req.user.role === 'owner') {
+      if (!vehicle.ownerId || vehicle.ownerId.toString() !== req.user._id.toString()) {
+        return res.status(403).json({
+          success: false,
+          message: 'Access denied. You do not have permission to view expenses for this vehicle.',
+        });
+      }
+      // Owners see vehicle expenses (excluding internal garage-only operating expenses)
+      queryFilter.garageId = null;
+    } else if (req.user.role === 'garage') {
+      if (req.user.status !== 'active') {
+        return res.status(403).json({
+          success: false,
+          message: 'Garage account is not active.',
+        });
+      }
+      // Garages may ONLY view expenses created by and belonging to their own garage
+      queryFilter.garageId = req.user._id;
+    } else if (req.user.role !== 'admin') {
       return res.status(403).json({
         success: false,
         message: 'Access denied. You do not have permission to view expenses for this vehicle.',
       });
     }
 
-    const expenses = await Expense.find({ vehicleId: targetVehicleId }).sort({
+    const expenses = await Expense.find(queryFilter).sort({
       expenseDate: -1,
       createdAt: -1,
     });
@@ -314,16 +334,44 @@ const getExpenseById = async (req, res, next) => {
       });
     }
 
-    const vehicle = await Vehicle.findById(expense.vehicleId);
-    if (!vehicle) {
-      return res.status(404).json({
-        success: false,
-        message: 'Associated vehicle record not found.',
-      });
-    }
+    const vehicle =
+      expense.vehicleId && mongoose.Types.ObjectId.isValid(expense.vehicleId)
+        ? await Vehicle.findById(expense.vehicleId)
+        : null;
 
-    // Owner authorization: owners can inspect only their own vehicle's expenses
-    if (req.user.role === 'owner' && vehicle.ownerId.toString() !== req.user._id.toString()) {
+    if (req.user.role === 'owner') {
+      if (expense.garageId) {
+        return res.status(403).json({
+          success: false,
+          message: 'Access denied. You do not have permission to view garage-owned expenses.',
+        });
+      }
+      if (!vehicle) {
+        return res.status(404).json({
+          success: false,
+          message: 'Associated vehicle record not found.',
+        });
+      }
+      if (!vehicle.ownerId || vehicle.ownerId.toString() !== req.user._id.toString()) {
+        return res.status(403).json({
+          success: false,
+          message: 'Access denied. You do not have permission to view this expense.',
+        });
+      }
+    } else if (req.user.role === 'garage') {
+      if (req.user.status !== 'active') {
+        return res.status(403).json({
+          success: false,
+          message: 'Garage account is not active.',
+        });
+      }
+      if (!expense.garageId || String(expense.garageId) !== String(req.user._id)) {
+        return res.status(403).json({
+          success: false,
+          message: 'Access denied. Garages can only view expenses belonging to their own workshop.',
+        });
+      }
+    } else if (req.user.role !== 'admin') {
       return res.status(403).json({
         success: false,
         message: 'Access denied. You do not have permission to view this expense.',
@@ -621,15 +669,33 @@ const getExpenseSummary = async (req, res, next) => {
       });
     }
 
-    // Owner authorization: must own the vehicle
-    if (req.user.role === 'owner' && vehicle.ownerId.toString() !== req.user._id.toString()) {
+    // Role-based tenant isolation
+    const summaryFilter = { vehicleId: targetVehicleId };
+
+    if (req.user.role === 'owner') {
+      if (!vehicle.ownerId || vehicle.ownerId.toString() !== req.user._id.toString()) {
+        return res.status(403).json({
+          success: false,
+          message: 'Access denied. You do not have permission to view expense summaries for this vehicle.',
+        });
+      }
+      summaryFilter.garageId = null;
+    } else if (req.user.role === 'garage') {
+      if (req.user.status !== 'active') {
+        return res.status(403).json({
+          success: false,
+          message: 'Garage account is not active.',
+        });
+      }
+      summaryFilter.garageId = req.user._id;
+    } else if (req.user.role !== 'admin') {
       return res.status(403).json({
         success: false,
         message: 'Access denied. You do not have permission to view expense summaries for this vehicle.',
       });
     }
 
-    const expenses = await Expense.find({ vehicleId: targetVehicleId }).sort({
+    const expenses = await Expense.find(summaryFilter).sort({
       expenseDate: -1,
     });
 

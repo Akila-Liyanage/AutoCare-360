@@ -22,7 +22,10 @@ const storage = multer.diskStorage({
     cb(null, uploadDir);
   },
   filename: (req, file, cb) => {
-    cb(null, generateSafeFilename('vehicle', file, IMAGE_MIME_MAP));
+    const ownerTag = req.user && req.user._id
+      ? String(req.user._id).replace(/[^a-f0-9]/gi, '')
+      : 'anon';
+    cb(null, generateSafeFilename(`vehicle-${ownerTag}`, file, IMAGE_MIME_MAP));
   },
 });
 

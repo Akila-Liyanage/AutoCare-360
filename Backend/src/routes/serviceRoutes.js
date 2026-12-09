@@ -9,7 +9,7 @@ const {
   getServiceRecordById,
   updateServiceRecord,
 } = require('../controllers/serviceController');
-const { protect } = require('../middlewares/authMiddleware');
+const { protect, authorize, requireActiveGarageIfGarage } = require('../middlewares/authMiddleware');
 const {
   SERVICE_MEDIA_MIME_MAP,
   DOCUMENT_MAX_SIZE_BYTES,
@@ -30,7 +30,10 @@ const storage = multer.diskStorage({
     cb(null, uploadDir);
   },
   filename: (req, file, cb) => {
-    cb(null, generateSafeFilename('srv', file, SERVICE_MEDIA_MIME_MAP));
+    const uploaderTag = req.user && req.user._id
+      ? String(req.user._id).replace(/[^a-f0-9]/gi, '')
+      : 'anon';
+    cb(null, generateSafeFilename(`srv-${uploaderTag}`, file, SERVICE_MEDIA_MIME_MAP));
   },
 });
 
@@ -45,12 +48,14 @@ const fileFilter = (req, file, cb) => {
 
 const serviceUpload = multer({
   storage,
-  limits: { fileSize: DOCUMENT_MAX_SIZE_BYTES }, // 10 MB limit
+  limits: { fileSize: DOCUMENT_MAX_SIZE_BYTES, files: 10 }, // 10 MB per file, max 10 files
   fileFilter,
 });
 
-// All service record operations require an authenticated session
+// All service record operations require an authenticated session, valid role, and active garage status for garage callers
 router.use(protect);
+router.use(authorize('owner', 'garage', 'admin'));
+router.use(requireActiveGarageIfGarage);
 
 // Upload endpoint for service invoice and component photos (BR-03, FR-02)
 router.post('/upload', (req, res) => {
