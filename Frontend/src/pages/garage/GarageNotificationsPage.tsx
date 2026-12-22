@@ -23,7 +23,7 @@ const mapNotificationType = (type?: string): 'verification' | 'invoice' | 'servi
   const t = (type || '').toLowerCase();
   if (t.includes('verification') || t.includes('kyc') || t.includes('auth')) return 'verification';
   if (t.includes('invoice') || t.includes('quotation') || t.includes('payment') || t.includes('cost')) return 'invoice';
-  if (t.includes('alert') || t.includes('warning') || t.includes('urgent')) return 'alert';
+  if (t.includes('alert') || t.includes('warning') || t.includes('urgent') || t.includes('account_status')) return 'alert';
   return 'service';
 };
 

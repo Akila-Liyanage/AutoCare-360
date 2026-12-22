@@ -1,9 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Search, Plus, Car, ArrowRight, Info } from 'lucide-react';
+import { Search, Plus, Car, ArrowRight, Info, ShieldCheck, AlertCircle, FileText } from 'lucide-react';
 import GarageLayout from '../../components/layout/GarageLayout';
 import api from '../../services/api';
 import { useAuth } from '../../hooks/useAuth';
+import { matchesIdentifierQuery } from '../../utils/vehicleIdentifier';
 import '../../styles/garage-dashboard.css';
 
 interface ApiGarageVehicle {
@@ -43,6 +44,21 @@ interface VehicleStats {
   serviceDue: number;
 }
 
+interface RegistryLookupVehicle {
+  _id: string;
+  registrationNumber: string;
+  vin?: string;
+  manufacturer: string;
+  model: string;
+  manufacturingYear?: number;
+  currentMileage?: number;
+  status?: string;
+  ownerId?: {
+    fullName?: string;
+    displayName?: string;
+  };
+}
+
 export const GarageVehiclesPage: React.FC = () => {
   const { user } = useAuth();
   const workshopLabel = user?.displayName || user?.fullName || 'Workshop Registry';
@@ -59,6 +75,45 @@ export const GarageVehiclesPage: React.FC = () => {
   const [selectedMake, setSelectedMake] = useState<string>('All makes');
   const [selectedStatus, setSelectedStatus] = useState<string>('All statuses');
   const [sortBy, setSortBy] = useState<string>('default');
+
+  // Authorized Registry Vehicle Lookup state (GET /api/vehicles/lookup)
+  const [lookupInput, setLookupInput] = useState<string>('');
+  const [lookupLoading, setLookupLoading] = useState<boolean>(false);
+  const [lookupVehicleResult, setLookupVehicleResult] = useState<RegistryLookupVehicle | null>(null);
+  const [lookupError, setLookupError] = useState<string | null>(null);
+
+  const handleRegistryLookup = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const term = lookupInput.trim();
+    if (!term) {
+      setLookupVehicleResult(null);
+      setLookupError('Enter a vehicle registration number or chassis/VIN to search.');
+      return;
+    }
+
+    setLookupLoading(true);
+    setLookupError(null);
+    setLookupVehicleResult(null);
+
+    try {
+      const res = await api.get(`/vehicles/lookup?regNumber=${encodeURIComponent(term)}`);
+      const found = res.data?.data?.vehicle;
+      if (found && found._id) {
+        setLookupVehicleResult(found);
+      } else {
+        setLookupError('Vehicle Not Found.');
+      }
+    } catch (err: unknown) {
+      const errObj = err as { response?: { data?: { message?: string } }; message?: string };
+      const msg =
+        errObj?.response?.data?.message ||
+        errObj?.message ||
+        'Vehicle Not Found.';
+      setLookupError(msg);
+    } finally {
+      setLookupLoading(false);
+    }
+  };
 
   useEffect(() => {
     let isMounted = true;
@@ -103,7 +158,7 @@ export const GarageVehiclesPage: React.FC = () => {
     .filter((v) => {
       if (searchQuery) {
         const q = searchQuery.toLowerCase();
-        const matchesReg = v.registrationNumber?.toLowerCase().includes(q);
+        const matchesReg = matchesIdentifierQuery(v.registrationNumber, searchQuery);
         const matchesMake = v.manufacturer?.toLowerCase().includes(q);
         const matchesModel = v.model?.toLowerCase().includes(q);
         const matchesOwner =
@@ -289,6 +344,248 @@ export const GarageVehiclesPage: React.FC = () => {
       </section>
 
       {/* ====================================================================
+          AUTHORIZED REGISTRY VEHICLE LOOKUP (NEW & EXISTING VEHICLES)
+          ==================================================================== */}
+      <section
+        style={{
+          background: '#FFFFFF',
+          border: '1px solid #DCE5EF',
+          borderRadius: '14px',
+          padding: '18px 20px',
+          marginBottom: '20px',
+          boxShadow: '0 1px 4px rgba(0, 0, 0, 0.02)',
+        }}
+        aria-label="Registered Vehicle Lookup"
+      >
+        <div style={{ marginBottom: '12px' }}>
+          <h2 style={{ fontSize: '15.5px', fontWeight: 700, margin: '0 0 3px 0', color: '#0A1128' }}>
+            Lookup Registered Vehicle
+          </h2>
+          <p style={{ margin: 0, fontSize: '12.5px', color: '#64748B' }}>
+            Verify any eligible registered vehicle on AutoCare 360 by registration plate (e.g. WP CBE-4812) or chassis / VIN before creating an invoice or service record.
+          </p>
+        </div>
+
+        <form
+          onSubmit={handleRegistryLookup}
+          style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}
+        >
+          <div style={{ position: 'relative', flex: '1 1 280px' }}>
+            <Search
+              size={16}
+              style={{
+                position: 'absolute',
+                left: '11px',
+                top: '50%',
+                transform: 'translateY(-50%)',
+                color: '#64748B',
+              }}
+            />
+            <input
+              type="text"
+              placeholder="Enter registration number (e.g. WP CBE-4812) or chassis / VIN..."
+              value={lookupInput}
+              onChange={(e) => {
+                setLookupInput(e.target.value);
+                if (lookupError) setLookupError(null);
+              }}
+              style={{
+                width: '100%',
+                padding: '9px 12px 9px 36px',
+                borderRadius: '7px',
+                border: '1px solid #CBD5E1',
+                fontSize: '13.5px',
+                fontWeight: 600,
+                color: '#0A1128',
+                boxSizing: 'border-box',
+              }}
+            />
+          </div>
+
+          <button
+            type="submit"
+            disabled={lookupLoading}
+            style={{
+              background: '#0056A2',
+              color: '#FFFFFF',
+              border: 'none',
+              borderRadius: '7px',
+              padding: '9px 18px',
+              fontSize: '13.5px',
+              fontWeight: 700,
+              cursor: lookupLoading ? 'not-allowed' : 'pointer',
+              opacity: lookupLoading ? 0.7 : 1,
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '7px',
+            }}
+          >
+            <Search size={15} />
+            <span>{lookupLoading ? 'Searching...' : 'Verify Vehicle'}</span>
+          </button>
+        </form>
+
+        {lookupError && (
+          <div
+            role="alert"
+            style={{
+              marginTop: '12px',
+              padding: '10px 14px',
+              borderRadius: '8px',
+              background: '#FEF2F2',
+              border: '1px solid #FECACA',
+              color: '#B91C1C',
+              fontSize: '13px',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '8px',
+            }}
+          >
+            <AlertCircle size={16} />
+            <span>{lookupError}</span>
+          </div>
+        )}
+
+        {lookupVehicleResult && (
+          <div
+            style={{
+              marginTop: '14px',
+              padding: '14px 16px',
+              borderRadius: '10px',
+              background: '#F0FDF4',
+              border: '1px solid #BBF7D0',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: '14px',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+              <div
+                style={{
+                  width: '40px',
+                  height: '40px',
+                  borderRadius: '9px',
+                  background: '#DCFCE7',
+                  color: '#15803D',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0,
+                }}
+              >
+                <ShieldCheck size={20} />
+              </div>
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <span style={{ fontWeight: 800, fontSize: '14.5px', color: '#0A1128' }}>
+                    {lookupVehicleResult.registrationNumber}
+                  </span>
+                  <span style={{ fontSize: '13.5px', fontWeight: 700, color: '#15803D' }}>
+                    {lookupVehicleResult.manufacturer} {lookupVehicleResult.model}
+                    {lookupVehicleResult.manufacturingYear ? ` (${lookupVehicleResult.manufacturingYear})` : ''}
+                  </span>
+                  <span
+                    style={{
+                      background: '#DCFCE7',
+                      color: '#15803D',
+                      padding: '2px 8px',
+                      borderRadius: '12px',
+                      fontSize: '11px',
+                      fontWeight: 700,
+                    }}
+                  >
+                    {lookupVehicleResult.status || 'Active'}
+                  </span>
+                </div>
+                <div style={{ fontSize: '12px', color: '#334155', marginTop: '3px' }}>
+                  {lookupVehicleResult.vin ? `Chassis/VIN: ${lookupVehicleResult.vin} · ` : ''}
+                  Odometer: {(lookupVehicleResult.currentMileage || 0).toLocaleString()} km
+                  {lookupVehicleResult.ownerId?.fullName
+                    ? ` · Owner: ${lookupVehicleResult.ownerId.fullName}`
+                    : ''}
+                </div>
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                onClick={() =>
+                  navigate(
+                    `/garage/invoices?regNumber=${encodeURIComponent(lookupVehicleResult.registrationNumber)}`
+                  )
+                }
+                style={{
+                  background: '#0056A2',
+                  color: '#FFFFFF',
+                  border: 'none',
+                  borderRadius: '7px',
+                  padding: '8px 13px',
+                  fontSize: '12.5px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                }}
+              >
+                <FileText size={14} />
+                <span>Generate Invoice</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  navigate(
+                    `/garage/maintenance/new?regNumber=${encodeURIComponent(lookupVehicleResult.registrationNumber)}`
+                  )
+                }
+                style={{
+                  background: '#FFFFFF',
+                  color: '#0056A2',
+                  border: '1px solid #0056A2',
+                  borderRadius: '7px',
+                  padding: '8px 13px',
+                  fontSize: '12.5px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                }}
+              >
+                <Plus size={14} />
+                <span>Add Service</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => navigate(`/garage/vehicles/${lookupVehicleResult._id}`)}
+                style={{
+                  background: '#FFFFFF',
+                  color: '#15263D',
+                  border: '1px solid #CBD5E1',
+                  borderRadius: '7px',
+                  padding: '8px 13px',
+                  fontSize: '12.5px',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                }}
+              >
+                <span>View Details</span>
+                <ArrowRight size={13} />
+              </button>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* ====================================================================
           VEHICLES TABLE CONTAINER
           ==================================================================== */}
       <section
@@ -312,10 +609,10 @@ export const GarageVehiclesPage: React.FC = () => {
         >
           <div>
             <h2 style={{ fontSize: '16px', fontWeight: 700, margin: '0 0 2px 0', color: '#0A1128' }}>
-              All vehicles
+              Serviced &amp; associated vehicles
             </h2>
             <p style={{ margin: 0, fontSize: '12.5px', color: '#64748B' }}>
-              {vehicles.length} vehicles · {workshopLabel}
+              {vehicles.length} associated vehicles · {workshopLabel}
             </p>
           </div>
 

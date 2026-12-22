@@ -532,10 +532,10 @@ export const GarageAddExpensePage: React.FC = () => {
                     {filteredServiceRecords.map((sr) => {
                       const dateLabel = sr.serviceDate
                         ? new Date(sr.serviceDate).toLocaleDateString('en-GB', {
-                            day: '2-digit',
-                            month: 'short',
-                            year: 'numeric',
-                          })
+                          day: '2-digit',
+                          month: 'short',
+                          year: 'numeric',
+                        })
                         : 'N/A';
                       return (
                         <option key={sr._id} value={sr._id}>

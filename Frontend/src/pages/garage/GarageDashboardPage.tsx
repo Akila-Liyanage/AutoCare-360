@@ -276,8 +276,8 @@ export const GarageDashboardPage: React.FC = () => {
                   kpi.subtextType === 'positive'
                     ? '#50B748'
                     : kpi.subtextType === 'info'
-                    ? '#0056A2'
-                    : '#B45309',
+                      ? '#0056A2'
+                      : '#B45309',
               }}
             >
               {kpi.subtext}

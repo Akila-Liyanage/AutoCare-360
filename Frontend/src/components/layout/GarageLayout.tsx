@@ -10,7 +10,7 @@ import {
   LogOut,
 } from 'lucide-react';
 import Footer from './Footer';
-import logoImg from '../../assets/auth/download (27) (1) 2.png';
+import BrandLogo from '../common/BrandLogo';
 import { useAuth } from '../../hooks/useAuth';
 import '../../styles/garage-dashboard.css';
 
@@ -168,16 +168,8 @@ export const GarageLayout: React.FC<GarageLayoutProps> = ({
               className="autocare-garage-logo-card"
               aria-label="AutoCare 360 Garage Dashboard"
               onClick={() => setMobileMenuOpen(false)}
-              style={{
-                background: '#FFFFFF',
-                borderRadius: '18px',
-                padding: '12px 18px',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
             >
-              <img src={logoImg} alt="AutoCare 360" style={{ height: '42px', width: 'auto' }} />
+              <BrandLogo variant="sidebar" />
             </Link>
             <button
               type="button"
@@ -281,15 +273,7 @@ export const GarageLayout: React.FC<GarageLayoutProps> = ({
           ==================================================================== */}
       <div className="autocare-garage-main-wrapper">
         {/* Top Header */}
-        <header
-          className="autocare-garage-topbar"
-          style={{
-            background: '#FFFFFF',
-            borderBottom: '1px solid #DCE5EF',
-            height: '56px',
-            padding: '0 24px',
-          }}
-        >
+        <header className="autocare-garage-topbar">
           <div className="autocare-garage-breadcrumb">
             <button
               type="button"
@@ -301,15 +285,22 @@ export const GarageLayout: React.FC<GarageLayoutProps> = ({
             >
               <Menu size={18} />
             </button>
-            <Link to="/garage/dashboard" className="autocare-garage-crumb-parent" style={{ color: '#617187', fontSize: '13px' }}>
+            <Link
+              to="/garage/dashboard"
+              className="autocare-garage-topbar-brand"
+              aria-label="AutoCare 360 Garage Dashboard"
+            >
+              <BrandLogo variant="compact" />
+            </Link>
+            <Link to="/garage/dashboard" className="autocare-garage-crumb-parent">
               AutoCare 360
             </Link>
             <span className="autocare-garage-crumb-separator">/</span>
-            <Link to="/garage/dashboard" className="autocare-garage-crumb-parent" style={{ color: '#617187', fontSize: '13px' }}>
+            <Link to="/garage/dashboard" className="autocare-garage-crumb-parent">
               Garage
             </Link>
             <span className="autocare-garage-crumb-separator">/</span>
-            <span className="autocare-garage-crumb-current" style={{ color: '#15263D', fontWeight: 600, fontSize: '13px' }}>
+            <span className="autocare-garage-crumb-current">
               {breadcrumbCurrent || currentActive}
             </span>
           </div>

@@ -1,5 +1,5 @@
-import React, { useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useEffect, useRef, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { QRCodeSVG } from 'qrcode.react';
 import {
   Lock,
@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import GarageLayout from '../../components/layout/GarageLayout';
 import api from '../../services/api';
+import { identifiersEqual } from '../../utils/vehicleIdentifier';
 import '../../styles/garage-dashboard.css';
 
 const SERVICE_TYPE_OPTIONS = [
@@ -39,10 +40,12 @@ interface LookupVehicleResponse {
     vehicle?: {
       _id?: string;
       registrationNumber?: string;
+      vin?: string;
       manufacturer?: string;
       model?: string;
       manufacturingYear?: number;
       currentMileage?: number;
+      status?: string;
       ownerId?: {
         fullName?: string;
       };
@@ -71,6 +74,7 @@ interface GarageRecordsResponse {
 interface SelectedInvoiceVehicle {
   _id: string;
   registrationNumber: string;
+  vin?: string;
   manufacturer: string;
   model: string;
   manufacturingYear?: number;
@@ -162,8 +166,10 @@ const formatExpiryDisplay = (isoDate: string): string => {
 
 export const InvoiceGeneratorPage: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const initialRegParam = searchParams.get('regNumber') || '';
 
-  const [regNumber, setRegNumber] = useState<string>('');
+  const [regNumber, setRegNumber] = useState<string>(initialRegParam);
   const [selectedVehicle, setSelectedVehicle] = useState<SelectedInvoiceVehicle | null>(null);
   const [matchingServiceRecords, setMatchingServiceRecords] = useState<GarageRecordOption[]>([]);
   const [selectedServiceRecordId, setSelectedServiceRecordId] = useState<string>('');
@@ -261,7 +267,8 @@ export const InvoiceGeneratorPage: React.FC = () => {
     setRegNumber(nextValue);
     if (
       selectedVehicle &&
-      nextValue.trim().toUpperCase() !== selectedVehicle.registrationNumber.trim().toUpperCase()
+      !identifiersEqual(nextValue, selectedVehicle.registrationNumber) &&
+      !identifiersEqual(nextValue, selectedVehicle.vin)
     ) {
       setSelectedVehicle(null);
       setMatchingServiceRecords([]);
@@ -269,13 +276,13 @@ export const InvoiceGeneratorPage: React.FC = () => {
     }
   };
 
-  const handleVerifyVehicle = async () => {
-    const trimmedReg = regNumber.trim();
+  const handleVerifyVehicle = async (overrideTerm?: string) => {
+    const trimmedReg = (overrideTerm ?? regNumber).trim();
     if (!trimmedReg) {
       setSelectedVehicle(null);
       setMatchingServiceRecords([]);
       setSelectedServiceRecordId('');
-      setFeedback({ type: 'error', msg: 'Enter a vehicle registration number to verify.' });
+      setFeedback({ type: 'error', msg: 'Enter a vehicle registration number or chassis/VIN to verify.' });
       return;
     }
 
@@ -292,6 +299,7 @@ export const InvoiceGeneratorPage: React.FC = () => {
         const verifiedVehicle: SelectedInvoiceVehicle = {
           _id: v._id,
           registrationNumber: v.registrationNumber,
+          vin: v.vin,
           manufacturer: v.manufacturer || 'Vehicle',
           model: v.model || '',
           manufacturingYear: v.manufacturingYear,
@@ -338,6 +346,13 @@ export const InvoiceGeneratorPage: React.FC = () => {
       setIsVerifying(false);
     }
   };
+
+  useEffect(() => {
+    if (initialRegParam.trim()) {
+      void handleVerifyVehicle(initialRegParam);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialRegParam]);
 
   const handleIssueInvoice = async () => {
     if (submittingRef.current || isSubmitting) {
@@ -999,13 +1014,19 @@ export const InvoiceGeneratorPage: React.FC = () => {
             <div style={{ display: 'flex', gap: '10px', alignItems: 'flex-end' }}>
               <div style={{ flex: 1 }}>
                 <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#617187', marginBottom: '5px' }}>
-                  Vehicle Registration
+                  Vehicle Registration or Chassis / VIN
                 </label>
                 <input
                   type="text"
                   value={regNumber}
                   onChange={(e) => handleRegNumberChange(e.target.value)}
-                  placeholder="e.g. WP CAS-9988"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleVerifyVehicle();
+                    }
+                  }}
+                  placeholder="e.g. WP CBE-4812 or NZT260-3184920"
                   style={{
                     width: '100%',
                     padding: '8px 12px',
@@ -1022,7 +1043,7 @@ export const InvoiceGeneratorPage: React.FC = () => {
 
               <button
                 type="button"
-                onClick={handleVerifyVehicle}
+                onClick={() => void handleVerifyVehicle()}
                 disabled={isVerifying || isSubmitting}
                 style={{
                   background: '#FFFFFF',
@@ -1061,6 +1082,7 @@ export const InvoiceGeneratorPage: React.FC = () => {
                 <ShieldCheck size={16} />
                 <span>
                   Verified: {selectedVehicle.manufacturer} {selectedVehicle.model} ({selectedVehicle.registrationNumber})
+                  {selectedVehicle.vin ? ` · Chassis/VIN: ${selectedVehicle.vin}` : ''}
                   {selectedVehicle.ownerName ? ` · Owner: ${selectedVehicle.ownerName}` : ''}
                 </span>
               </p>

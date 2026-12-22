@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import GarageLayout from '../../components/layout/GarageLayout';
 import api from '../../services/api';
+import { identifiersEqual, matchesIdentifierQuery } from '../../utils/vehicleIdentifier';
 import '../../styles/garage-dashboard.css';
 
 interface LineItem {
@@ -87,6 +88,7 @@ export const GenerateQuotationPage: React.FC = () => {
 
   const [vehiclesList, setVehiclesList] = useState<GarageVehicleOption[]>([]);
   const [vehiclesLoadError, setVehiclesLoadError] = useState<string | null>(null);
+  const [isVerifyingVehicle, setIsVerifyingVehicle] = useState<boolean>(false);
   const [quotationsList, setQuotationsList] = useState<QuotationItem[]>([]);
   const [loadingQuotations, setLoadingQuotations] = useState<boolean>(true);
   const [statusFilter, setStatusFilter] = useState<string>('all');
@@ -177,19 +179,15 @@ export const GenerateQuotationPage: React.FC = () => {
     const q = vehicleReg.trim().toLowerCase();
     if (!q) return vehiclesList;
     return vehiclesList.filter((v) => {
-      const reg = (v.registrationNumber || '').toLowerCase();
       const makeModel = `${v.manufacturer || ''} ${v.model || ''}`.toLowerCase();
       const owner = (v.ownerId?.fullName || '').toLowerCase();
-      return reg.includes(q) || makeModel.includes(q) || owner.includes(q);
+      return matchesIdentifierQuery(v.registrationNumber, vehicleReg) || makeModel.includes(q) || owner.includes(q);
     });
   }, [vehiclesList, vehicleReg]);
 
   const handleSelectVehicle = (reg: string) => {
     setVehicleReg(reg);
-    const normalized = reg.trim().toLowerCase();
-    const found = vehiclesList.find(
-      (v) => (v.registrationNumber || '').trim().toLowerCase() === normalized
-    );
+    const found = vehiclesList.find((v) => identifiersEqual(v.registrationNumber, reg));
     if (found) {
       setSelectedVehicleId(found._id || '');
       if (found.ownerId?.fullName) {
@@ -197,6 +195,43 @@ export const GenerateQuotationPage: React.FC = () => {
       }
     } else {
       setSelectedVehicleId('');
+    }
+  };
+
+  const handleVerifyVehicleForQuotation = async () => {
+    const trimmed = vehicleReg.trim();
+    if (!trimmed) {
+      setFeedback({ type: 'error', msg: 'Please enter a registration number or chassis/VIN to verify.' });
+      return;
+    }
+    setIsVerifyingVehicle(true);
+    setFeedback(null);
+    try {
+      const res = await api.get(`/vehicles/lookup?regNumber=${encodeURIComponent(trimmed)}`);
+      const v = res.data?.data?.vehicle;
+      if (v && v._id && v.registrationNumber) {
+        setSelectedVehicleId(v._id);
+        setVehicleReg(v.registrationNumber);
+        if (v.ownerId?.fullName) {
+          setCustomerName(v.ownerId.fullName);
+        }
+        setFeedback({
+          type: 'success',
+          msg: `Vehicle verified: ${v.manufacturer} ${v.model} (${v.registrationNumber}).`,
+        });
+      } else {
+        setSelectedVehicleId('');
+        setFeedback({ type: 'error', msg: 'Vehicle not found on AutoCare 360.' });
+      }
+    } catch (err: unknown) {
+      setSelectedVehicleId('');
+      const errObj = err as { response?: { data?: { message?: string } }; message?: string };
+      setFeedback({
+        type: 'error',
+        msg: errObj?.response?.data?.message || errObj?.message || 'Vehicle not found on AutoCare 360.',
+      });
+    } finally {
+      setIsVerifyingVehicle(false);
     }
   };
 
@@ -624,7 +659,7 @@ export const GenerateQuotationPage: React.FC = () => {
                 <div style={{ display: 'flex', gap: '6px' }}>
                   <input
                     type="text"
-                    placeholder="e.g. WP CAR-1010"
+                    placeholder="e.g. WP CBE-4812"
                     value={vehicleReg}
                     onChange={(e) => handleSelectVehicle(e.target.value)}
                     list="registered-vehicles-list"
@@ -640,6 +675,29 @@ export const GenerateQuotationPage: React.FC = () => {
                       height: '38px',
                     }}
                   />
+                  <button
+                    type="button"
+                    onClick={() => void handleVerifyVehicleForQuotation()}
+                    disabled={isVerifyingVehicle}
+                    style={{
+                      background: '#FFFFFF',
+                      border: '1px solid #DCE5EF',
+                      borderRadius: '6px',
+                      padding: '0 12px',
+                      color: '#15263D',
+                      fontWeight: 600,
+                      fontSize: '12.5px',
+                      cursor: isVerifyingVehicle ? 'not-allowed' : 'pointer',
+                      height: '38px',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                      flexShrink: 0,
+                    }}
+                  >
+                    <Search size={14} />
+                    <span>{isVerifyingVehicle ? '...' : 'Verify'}</span>
+                  </button>
                   <datalist id="registered-vehicles-list">
                     {filteredVehicleOptions.map((v) => (
                       <option key={v._id} value={v.registrationNumber}>

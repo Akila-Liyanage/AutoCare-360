@@ -14,6 +14,7 @@ import {
 import GarageLayout from '../../components/layout/GarageLayout';
 import api from '../../services/api';
 import { useAuth } from '../../hooks/useAuth';
+import { identifiersEqual, matchesIdentifierQuery } from '../../utils/vehicleIdentifier';
 import '../../styles/garage-dashboard.css';
 
 interface UploadedDoc {
@@ -142,7 +143,7 @@ export const AddMaintenanceRecordPage: React.FC = () => {
     const q = query.toLowerCase().trim();
     const matches = availableVehicles.filter(
       (v) =>
-        v.registrationNumber?.toLowerCase().includes(q) ||
+        matchesIdentifierQuery(v.registrationNumber, query) ||
         v.manufacturer?.toLowerCase().includes(q) ||
         v.model?.toLowerCase().includes(q) ||
         v.ownerId?.fullName?.toLowerCase().includes(q) ||
@@ -204,9 +205,8 @@ export const AddMaintenanceRecordPage: React.FC = () => {
 
           // Auto-select if vehicle was passed via URL parameters
           if (urlReg) {
-            const matched = list.find(
-              (v: LookedUpVehicle) =>
-                v.registrationNumber.toUpperCase() === urlReg.toUpperCase()
+            const matched = list.find((v: LookedUpVehicle) =>
+              identifiersEqual(v.registrationNumber, urlReg)
             );
             if (matched) {
               selectVehicle(matched);
