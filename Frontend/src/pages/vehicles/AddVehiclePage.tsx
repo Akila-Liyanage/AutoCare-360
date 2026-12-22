@@ -22,6 +22,12 @@ import {
   type CreateVehiclePayload 
 } from '../../services/vehicleService';
 import { resolveImageUrl } from '../../utils/imageUrl';
+import {
+  normalizeRegistrationNumber,
+  normalizeVinOrChassis,
+  getVinOrChassisValidationError,
+  isValidVinOrChassis,
+} from '../../utils/vehicleIdentifier';
 
 export const AddVehiclePage: React.FC = () => {
   const { user } = useAuth();
@@ -118,22 +124,11 @@ export const AddVehiclePage: React.FC = () => {
     };
   }, []);
 
-  // VIN live uppercase and validation
+  // VIN / Chassis live uppercase and validation
   const handleVinChange = (val: string) => {
-    const uppercaseVal = val.toUpperCase().trim();
+    const uppercaseVal = normalizeVinOrChassis(val);
     setFormData((prev) => ({ ...prev, vin: uppercaseVal }));
-
-    // VIN validation (17 characters alphanumeric without I, O, Q)
-    const vinRegex = /^[A-HJ-NPR-Z0-9]{17}$/;
-    if (uppercaseVal.length === 0) {
-      setVinError(null);
-    } else if (uppercaseVal.length !== 17) {
-      setVinError('VIN must be exactly 17 alphanumeric characters.');
-    } else if (!vinRegex.test(uppercaseVal)) {
-      setVinError('Invalid VIN format (letters I, O, and Q are prohibited by ISO 3779).');
-    } else {
-      setVinError(null);
-    }
+    setVinError(getVinOrChassisValidationError(uppercaseVal));
   };
 
   // Image Selection Handler (stores file for upload and generates object URL preview)
@@ -221,16 +216,20 @@ export const AddVehiclePage: React.FC = () => {
       setSubmitError(`Manufacturing Year must be between 1900 and ${currentYear + 1}.`);
       return;
     }
-    if (!formData.vin.trim()) {
-      setVinError('Vehicle Identification Number (VIN) is required.');
+    const normalizedVin = normalizeVinOrChassis(formData.vin);
+    if (!normalizedVin) {
+      setVinError('VIN / Chassis Number is required.');
       return;
     }
-    const vinRegex = /^[A-HJ-NPR-Z0-9]{17}$/;
-    if (!vinRegex.test(formData.vin.trim())) {
-      setVinError('Invalid VIN Number. Must be 17 characters excluding letters I, O, and Q.');
+    if (!isValidVinOrChassis(normalizedVin)) {
+      setVinError(
+        getVinOrChassisValidationError(normalizedVin) ||
+          'Enter a valid 17-character ISO VIN or a 9–20 character chassis number (e.g. NZT260-3184920).'
+      );
       return;
     }
-    if (!formData.registrationNumber.trim()) {
+    const normalizedReg = normalizeRegistrationNumber(formData.registrationNumber);
+    if (!normalizedReg || normalizedReg.replace(/[^A-Z0-9]/g, '').length < 2) {
       setSubmitError('License Plate / Registration is required.');
       return;
     }
@@ -250,8 +249,8 @@ export const AddVehiclePage: React.FC = () => {
       }
 
       const payload: CreateVehiclePayload = {
-        registrationNumber: formData.registrationNumber.trim().toUpperCase(),
-        vin: formData.vin.trim().toUpperCase(),
+        registrationNumber: normalizedReg,
+        vin: normalizedVin,
         engineNumber: formData.engineNumber.trim().toUpperCase() || undefined,
         vehicleType: formData.vehicleType,
         manufacturer: formData.manufacturer.trim(),
@@ -715,27 +714,27 @@ export const AddVehiclePage: React.FC = () => {
                 </div>
 
                 <div className="autocare-form-grid is-2-cols">
-                  {/* VIN with live 0/17 counter */}
+                  {/* VIN / Chassis Number */}
                   <div className="autocare-form-field">
                     <div className="autocare-field-label-row">
                       <label className="autocare-field-label">
-                        Vehicle Identification Number (VIN) <span className="autocare-required">*</span>
+                        VIN / Chassis Number <span className="autocare-required">*</span>
                       </label>
                       <span className="autocare-vin-counter">
-                        {formData.vin.length}/17 Characters
+                        {formData.vin.length} Characters
                       </span>
                     </div>
                     <input
                       type="text"
-                      maxLength={17}
+                      maxLength={20}
                       className={`autocare-field-input ${vinError ? 'is-error' : ''}`}
-                      placeholder="E.G. WPOAA2Y18RSA91823"
+                      placeholder="e.g. JTDKN3DU0A0123456 or NZT260-3184920"
                       value={formData.vin}
                       onChange={(e) => handleVinChange(e.target.value)}
                       required
                     />
                     <span className="autocare-field-subtext">
-                      Standard 17-Character ISO 3779 Compliant Serial Stamped On The Driver-Side Door Jamb And Windshield.
+                      Enter a 17-character ISO 3779 VIN or a regional / JDM chassis number (e.g. NZT260-3184920).
                     </span>
                   </div>
 
@@ -747,7 +746,7 @@ export const AddVehiclePage: React.FC = () => {
                     <input
                       type="text"
                       className="autocare-field-input"
-                      placeholder="e.g. cab-9241 or zh-891044"
+                      placeholder="e.g. WP CBE-4812 or CAB-9241"
                       value={formData.registrationNumber}
                       onChange={(e) => setFormData({ ...formData, registrationNumber: e.target.value.toUpperCase() })}
                       required

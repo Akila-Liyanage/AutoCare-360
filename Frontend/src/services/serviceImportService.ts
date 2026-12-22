@@ -76,7 +76,8 @@ export const isValidServiceImportToken = (value?: string | null): boolean =>
 /**
  * Strictly accepts ONLY:
  * A. AutoCare QR URL: https://<app-origin>/service-history?importToken=<64-hex>
- * B. Raw 64-hex service import token pasted manually
+ * B. AutoCare Mobile deep-link: autocare360://service-import/<64-hex> or autocare360://service-import?token=<64-hex>
+ * C. Raw 64-hex service import token pasted manually
  * Rejects arbitrary external URLs, other query params, or malformed tokens.
  */
 export const extractServiceImportToken = (
@@ -89,7 +90,17 @@ export const extractServiceImportToken = (
   }
 
   if (isValidServiceImportToken(trimmed)) {
-    return { valid: true, token: trimmed };
+    return { valid: true, token: trimmed.toLowerCase() };
+  }
+
+  const mobileDeepLinkMatch = trimmed.match(
+    /^autocare360:\/\/service-import(?:\/([a-f0-9]{64})|\/?\?token=([a-f0-9]{64}))(?:[&#].*)?$/i
+  );
+  if (mobileDeepLinkMatch) {
+    const token = (mobileDeepLinkMatch[1] || mobileDeepLinkMatch[2] || '').toLowerCase();
+    if (isValidServiceImportToken(token)) {
+      return { valid: true, token };
+    }
   }
 
   const effectiveOrigin =

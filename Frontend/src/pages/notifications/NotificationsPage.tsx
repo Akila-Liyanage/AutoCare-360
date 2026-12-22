@@ -40,6 +40,10 @@ const EMPTY_INBOX_FILTERS: InboxFilterState = {
 const NOTIFICATION_TYPE_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
   { value: '', label: 'All types' },
   { value: 'service', label: 'Service activity' },
+  { value: 'quotation', label: 'Quotations' },
+  { value: 'invoice', label: 'Invoices' },
+  { value: 'transfer', label: 'Ownership transfers' },
+  { value: 'account_status', label: 'Account status' },
   { value: 'Service reminder', label: 'Service reminder' },
   { value: 'insurance_expiry', label: 'Insurance expiry' },
   { value: 'revenue_license_expiry', label: 'Revenue license expiry' },
@@ -62,12 +66,20 @@ const toBackendFilterParams = (filters: InboxFilterState): NotificationFilters =
 const mapBackendNotification = (doc: BackendNotification): NotificationItem => {
   let category: NotificationCategory = 'general';
   const typeLower = (doc.type || '').toLowerCase();
-  if (typeLower.includes('service') || typeLower.includes('reminder')) {
+  if (
+    typeLower.includes('service') ||
+    typeLower.includes('reminder') ||
+    typeLower.includes('quotation') ||
+    typeLower.includes('invoice')
+  ) {
     category = 'reminder';
   } else if (
     doc.source === 'system' ||
     typeLower.includes('system') ||
-    typeLower.includes('notice')
+    typeLower.includes('notice') ||
+    typeLower.includes('transfer') ||
+    typeLower.includes('account_status') ||
+    typeLower.includes('verification')
   ) {
     category = 'system';
   }

@@ -19,6 +19,12 @@ export interface BackendNotification {
   source: 'manual' | 'service' | 'document' | 'system';
   relatedServiceRecordId?: string | null;
   relatedDocumentId?: string | null;
+  relatedEntity?: {
+    kind?: string;
+    id?: string | null;
+  } | null;
+  metadata?: Record<string, unknown> | null;
+  emailSentAt?: string | null;
   isDismissed: boolean;
   readAt?: string | null;
   createdAt: string;
@@ -94,6 +100,11 @@ export interface OwnerNotificationSettings {
   inAppNotifications: boolean;
   serviceReminders: boolean;
   documentExpiryAlerts: boolean;
+  emailNotifications: boolean;
+  serviceEmails: boolean;
+  documentExpiryEmails: boolean;
+  quotationEmails: boolean;
+  transferEmails: boolean;
 }
 
 export interface NotificationSettingsResponse {

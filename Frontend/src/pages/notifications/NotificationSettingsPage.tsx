@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowLeft, Bell, CheckCircle2, AlertTriangle, RefreshCw, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, Bell, Mail, CheckCircle2, AlertTriangle, RefreshCw, ShieldCheck } from 'lucide-react';
 import Navbar from '../../components/layout/Navbar';
 import Footer from '../../components/layout/Footer';
 import {
@@ -14,6 +14,11 @@ const DEFAULT_SETTINGS: OwnerNotificationSettings = {
   inAppNotifications: true,
   serviceReminders: true,
   documentExpiryAlerts: true,
+  emailNotifications: true,
+  serviceEmails: true,
+  documentExpiryEmails: true,
+  quotationEmails: true,
+  transferEmails: true,
 };
 
 interface SettingToggleConfig {
@@ -22,7 +27,7 @@ interface SettingToggleConfig {
   description: string;
 }
 
-const SETTING_TOGGLES: SettingToggleConfig[] = [
+const IN_APP_SETTING_TOGGLES: SettingToggleConfig[] = [
   {
     key: 'inAppNotifications',
     title: 'In-app notifications',
@@ -31,15 +36,48 @@ const SETTING_TOGGLES: SettingToggleConfig[] = [
   },
   {
     key: 'serviceReminders',
-    title: 'Service & maintenance notifications',
+    title: 'Service, quotation & invoice notifications',
     description:
-      'Receive an in-app notification when a verified garage or owner logs a service record for your vehicle.',
+      'Receive in-app notifications when a verified garage logs a service record, sends a quotation, or issues an invoice.',
   },
   {
     key: 'documentExpiryAlerts',
     title: 'Document & regulatory expiry alerts',
     description:
       'Receive automated in-app alerts when your Insurance, Revenue License, or Emission Test is nearing expiry.',
+  },
+];
+
+const EMAIL_SETTING_TOGGLES: SettingToggleConfig[] = [
+  {
+    key: 'emailNotifications',
+    title: 'Email notifications',
+    description:
+      'Master switch for optional AutoCare 360 email notifications sent to your registered email address.',
+  },
+  {
+    key: 'serviceEmails',
+    title: 'Service & invoice emails',
+    description:
+      'Receive email summaries when verified service records or invoices are issued for your vehicles.',
+  },
+  {
+    key: 'quotationEmails',
+    title: 'Quotation emails',
+    description:
+      'Receive email alerts for new service quotations and quotation approval updates.',
+  },
+  {
+    key: 'transferEmails',
+    title: 'Ownership transfer emails',
+    description:
+      'Receive email notifications for incoming ownership transfer requests and transfer status updates.',
+  },
+  {
+    key: 'documentExpiryEmails',
+    title: 'Document expiry reminder emails',
+    description:
+      'Receive deduplicated email reminders when Insurance, Revenue License, or Emission Test dates approach expiry.',
   },
 ];
 
@@ -119,6 +157,11 @@ export const NotificationSettingsPage: React.FC = () => {
         inAppNotifications: settings.inAppNotifications,
         serviceReminders: settings.serviceReminders,
         documentExpiryAlerts: settings.documentExpiryAlerts,
+        emailNotifications: settings.emailNotifications,
+        serviceEmails: settings.serviceEmails,
+        documentExpiryEmails: settings.documentExpiryEmails,
+        quotationEmails: settings.quotationEmails,
+        transferEmails: settings.transferEmails,
       });
 
       setSettings(saved);
@@ -166,7 +209,7 @@ export const NotificationSettingsPage: React.FC = () => {
             <div className="autocare-notif-title-group">
               <h1 className="autocare-notif-title">Notification Settings</h1>
               <p className="autocare-notif-subtitle">
-                Choose which in-app vehicle alerts and reminders AutoCare 360 creates for your account.
+                Choose which in-app and email notifications AutoCare 360 sends for your account.
               </p>
             </div>
           </div>
@@ -265,9 +308,63 @@ export const NotificationSettingsPage: React.FC = () => {
                 </div>
 
                 <div className="autocare-notif-list">
-                  {SETTING_TOGGLES.map((item) => {
+                  {IN_APP_SETTING_TOGGLES.map((item) => {
                     const isSubCategory = item.key !== 'inAppNotifications';
                     const isSubDisabled = isSubCategory && !settings.inAppNotifications;
+
+                    return (
+                      <label
+                        key={item.key}
+                        className="autocare-notif-row"
+                        style={{
+                          cursor: isSubDisabled ? 'not-allowed' : 'pointer',
+                          opacity: isSubDisabled ? 0.6 : 1,
+                        }}
+                      >
+                        <div className="autocare-notif-row-left">
+                          <div className="autocare-notif-content">
+                            <h3 className="autocare-notif-item-title">{item.title}</h3>
+                            <p className="autocare-notif-item-sub">{item.description}</p>
+                          </div>
+                        </div>
+
+                        <div className="autocare-notif-row-right">
+                          <input
+                            type="checkbox"
+                            checked={settings[item.key]}
+                            disabled={isSaving || isSubDisabled}
+                            onChange={() => handleToggle(item.key)}
+                            aria-label={item.title}
+                            style={{
+                              width: '18px',
+                              height: '18px',
+                              accentColor: '#0056A2',
+                              cursor: isSaving || isSubDisabled ? 'not-allowed' : 'pointer',
+                            }}
+                          />
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+              </section>
+
+              <section
+                className="autocare-notif-card"
+                aria-label="Email Notification Preferences"
+                style={{ marginTop: '20px' }}
+              >
+                <div className="autocare-notif-card-header">
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <Mail size={18} color="#0056A2" />
+                    <h2 className="autocare-notif-card-title">Email Notification Categories</h2>
+                  </div>
+                </div>
+
+                <div className="autocare-notif-list">
+                  {EMAIL_SETTING_TOGGLES.map((item) => {
+                    const isSubCategory = item.key !== 'emailNotifications';
+                    const isSubDisabled = isSubCategory && !settings.emailNotifications;
 
                     return (
                       <label
@@ -321,7 +418,7 @@ export const NotificationSettingsPage: React.FC = () => {
                 >
                   <ShieldCheck size={16} color="#0056A2" style={{ flexShrink: 0, marginTop: '1px' }} />
                   <span>
-                    Critical account and security notifications remain enabled and cannot be muted. AutoCare 360 currently delivers in-app notifications only.
+                    Critical account status, verification, and security notifications and emails remain enabled and cannot be muted.
                   </span>
                 </div>
 

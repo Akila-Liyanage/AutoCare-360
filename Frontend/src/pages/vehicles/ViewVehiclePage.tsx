@@ -37,6 +37,10 @@ import {
 } from '../../services/vehicleService';
 import { resolveImageUrl } from '../../utils/imageUrl';
 import {
+  isValidVinOrChassis,
+  normalizeRegistrationNumber,
+} from '../../utils/vehicleIdentifier';
+import {
   getVehicleServiceRecords,
   type BackendServiceRecord
 } from '../../services/serviceService';
@@ -67,6 +71,7 @@ interface VehicleQuotationItem {
 export const ViewVehiclePage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const { user } = useAuth();
+  const registrationInputId = useId();
   const mileageInputId = useId();
   const colorInputId = useId();
   const transmissionSelectId = useId();
@@ -88,6 +93,7 @@ export const ViewVehiclePage: React.FC = () => {
 
   // Edit Vehicle Modal State (safely prepared for PATCH /api/vehicles/:id)
   const [isEditModalOpen, setIsEditModalOpen] = useState<boolean>(false);
+  const [editRegistrationNumber, setEditRegistrationNumber] = useState<string>('');
   const [editMileage, setEditMileage] = useState<number | string>('');
   const [editColor, setEditColor] = useState<string>('');
   const [editTransmission, setEditTransmission] = useState<string>('Automatic');
@@ -248,6 +254,7 @@ export const ViewVehiclePage: React.FC = () => {
   // Open Edit Modal with current values
   const handleOpenEditModal = () => {
     if (!vehicle) return;
+    setEditRegistrationNumber(vehicle.registrationNumber || '');
     setEditMileage(vehicle.currentMileage ?? '');
     setEditColor(vehicle.color || '');
     setEditTransmission(vehicle.transmission || 'Automatic');
@@ -269,6 +276,12 @@ export const ViewVehiclePage: React.FC = () => {
     e.preventDefault();
     if (!vehicle) return;
 
+    const normalizedReg = normalizeRegistrationNumber(editRegistrationNumber);
+    if (!normalizedReg || normalizedReg.replace(/[^A-Z0-9]/g, '').length < 2) {
+      setUpdateError('Please enter a valid license plate / registration number.');
+      return;
+    }
+
     const mileageNum = Number(editMileage);
     if (isNaN(mileageNum) || mileageNum < 0) {
       setUpdateError('Current mileage must be a non-negative number.');
@@ -280,6 +293,7 @@ export const ViewVehiclePage: React.FC = () => {
       setUpdateError(null);
 
       let updated = await updateVehicle(vehicle._id, {
+        registrationNumber: normalizedReg,
         currentMileage: mileageNum,
         color: editColor.trim(),
         transmission: editTransmission,
@@ -381,7 +395,7 @@ export const ViewVehiclePage: React.FC = () => {
 
     // 1. Identity Specs Completeness (Max 25 pts)
     let identity = 0;
-    if (vehicle.vin && vehicle.vin.trim().length === 17) identity += 10;
+    if (vehicle.vin && isValidVinOrChassis(vehicle.vin)) identity += 10;
     else if (vehicle.vin) identity += 5;
     if (vehicle.engineNumber && vehicle.engineNumber.trim()) identity += 5;
     if (vehicle.color && vehicle.fuelType && vehicle.transmission) identity += 5;
@@ -1935,6 +1949,21 @@ export const ViewVehiclePage: React.FC = () => {
                       )}
                     </div>
                   </div>
+                </div>
+
+                <div className="autocare-modal-field">
+                  <label htmlFor={registrationInputId} className="autocare-modal-label">
+                    License Plate / Registration Number
+                  </label>
+                  <input
+                    id={registrationInputId}
+                    type="text"
+                    className="autocare-modal-input"
+                    value={editRegistrationNumber}
+                    onChange={(e) => setEditRegistrationNumber(e.target.value.toUpperCase())}
+                    placeholder="e.g. WP CBE-4812"
+                    required
+                  />
                 </div>
 
                 <div className="autocare-modal-field">
