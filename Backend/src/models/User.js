@@ -113,6 +113,26 @@ const userSchema = new mongoose.Schema(
         type: Boolean,
         default: true,
       },
+      emailNotifications: {
+        type: Boolean,
+        default: true,
+      },
+      serviceEmails: {
+        type: Boolean,
+        default: true,
+      },
+      documentExpiryEmails: {
+        type: Boolean,
+        default: true,
+      },
+      quotationEmails: {
+        type: Boolean,
+        default: true,
+      },
+      transferEmails: {
+        type: Boolean,
+        default: true,
+      },
     },
   },
   {

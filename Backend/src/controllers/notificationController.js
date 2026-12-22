@@ -2,49 +2,30 @@ const mongoose = require('mongoose');
 const Notification = require('../models/Notification');
 const Vehicle = require('../models/Vehicle');
 const User = require('../models/User');
+const {
+  DEFAULT_NOTIFICATION_SETTINGS,
+  ALLOWED_NOTIFICATION_SETTING_KEYS,
+  resolveNotificationSettings,
+  shouldCreateNotification,
+  shouldSendEmailNotification,
+  dispatchEmailSafely,
+  resolveRecipientUser,
+} = require('../services/notificationService');
+const { sendDocumentExpiryEmail } = require('../services/emailService');
 
-// Canonical owner notification settings supported by the backend (in-app channels only)
-const DEFAULT_NOTIFICATION_SETTINGS = Object.freeze({
-  inAppNotifications: true,
-  serviceReminders: true,
-  documentExpiryAlerts: true,
-});
+// Secondary in-memory guard for email-only expiry deduplication when in-app alerts are disabled
+const recentEmailOnlyExpiryKeys = new Set();
 
-const ALLOWED_NOTIFICATION_SETTING_KEYS = Object.keys(DEFAULT_NOTIFICATION_SETTINGS);
+const resolveExpiryReminderWindow = (daysLeft) => {
+  if (daysLeft < 0) return 'expired';
+  if (daysLeft === 0) return 'due_today';
+  if (daysLeft <= 7) return '7d';
+  return '30d';
+};
 
-const resolveNotificationSettings = (prefs) => ({
-  inAppNotifications:
-    typeof prefs?.inAppNotifications === 'boolean'
-      ? prefs.inAppNotifications
-      : DEFAULT_NOTIFICATION_SETTINGS.inAppNotifications,
-  serviceReminders:
-    typeof prefs?.serviceReminders === 'boolean'
-      ? prefs.serviceReminders
-      : DEFAULT_NOTIFICATION_SETTINGS.serviceReminders,
-  documentExpiryAlerts:
-    typeof prefs?.documentExpiryAlerts === 'boolean'
-      ? prefs.documentExpiryAlerts
-      : DEFAULT_NOTIFICATION_SETTINGS.documentExpiryAlerts,
-});
-
-// Evaluate whether an optional notification category is enabled for a user.
-// Critical / system security alerts are NEVER suppressed by user preferences.
-const shouldCreateNotification = async (userId, category) => {
-  if (!category || category === 'critical' || category === 'system') {
-    return true;
-  }
-  if (!ALLOWED_NOTIFICATION_SETTING_KEYS.includes(category)) {
-    return true;
-  }
-  if (!userId || !mongoose.Types.ObjectId.isValid(userId)) {
-    return true;
-  }
-  const user = await User.findById(userId).select('notificationPreferences');
-  const settings = resolveNotificationSettings(user?.notificationPreferences);
-  if (!settings.inAppNotifications) {
-    return false;
-  }
-  return Boolean(settings[category]);
+const buildExpiryDedupKey = (vehicleId, type, expiryDate, windowTag) => {
+  const dateKey = new Date(expiryDate).toISOString().slice(0, 10);
+  return `expiry:${String(vehicleId)}:${type}:${dateKey}:${windowTag}`;
 };
 
 // @desc    Create a new manual notification/reminder
@@ -163,140 +144,170 @@ const createNotification = async (req, res, next) => {
   }
 };
 
-// Helper to automatically check and generate regulatory expiry notifications (Insurance, Revenue License, Emission Test)
+// Helper to automatically check and generate regulatory expiry notifications + deduplicated emails
+// (Insurance, Revenue License, Emission Test)
 const checkAndGenerateExpiryNotifications = async (userId) => {
   try {
-    const allowDocExpiryAlerts = await shouldCreateNotification(userId, 'documentExpiryAlerts');
-    if (!allowDocExpiryAlerts) {
+    const ownerUser = await resolveRecipientUser(userId);
+    const [allowDocExpiryAlerts, allowDocExpiryEmails] = await Promise.all([
+      shouldCreateNotification(userId, 'documentExpiryAlerts', ownerUser),
+      shouldSendEmailNotification(userId, 'documentExpiryEmails', ownerUser),
+    ]);
+
+    if (!allowDocExpiryAlerts && !allowDocExpiryEmails) {
       return;
     }
 
     const vehicles = await Vehicle.find({ ownerId: userId, status: { $ne: 'Archived' } });
     const now = new Date();
+    const threeDaysAgo = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
+
+    const processExpiryItem = async ({
+      vehicle,
+      expiryDateRaw,
+      type,
+      documentLabel,
+      titleBuilder,
+      messageBuilder,
+    }) => {
+      if (!expiryDateRaw) return;
+      const expiry = new Date(expiryDateRaw);
+      if (Number.isNaN(expiry.getTime())) return;
+
+      const diffMs = expiry - now;
+      const daysLeft = Math.ceil(diffMs / (1000 * 60 * 60 * 24));
+      if (daysLeft > 30) return;
+
+      const priority = daysLeft <= 7 ? 'high' : 'medium';
+      const urgency =
+        daysLeft < 0
+          ? 'has expired'
+          : daysLeft === 0
+          ? 'expires today'
+          : `expires in ${daysLeft} day${daysLeft === 1 ? '' : 's'}`;
+      const formattedDate = expiry.toLocaleDateString('en-GB', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+      });
+
+      const windowTag = resolveExpiryReminderWindow(daysLeft);
+      const dedupKey = buildExpiryDedupKey(vehicle._id, type, expiry, windowTag);
+
+      // Deduplicate by exact reminder window first, then fallback to recent 3-day check
+      const existingByKey = await Notification.findOne({ userId, dedupKey });
+      if (existingByKey) return;
+
+      const existingRecent = await Notification.findOne({
+        userId,
+        vehicleId: vehicle._id,
+        type,
+        createdAt: { $gte: threeDaysAgo },
+      });
+      if (existingRecent) return;
+
+      const title = titleBuilder({ urgency, formattedDate, daysLeft });
+      const message = messageBuilder({ urgency, formattedDate, daysLeft });
+
+      let createdNotification = null;
+      if (allowDocExpiryAlerts) {
+        createdNotification = await Notification.create({
+          userId,
+          vehicleId: vehicle._id,
+          title,
+          message,
+          type,
+          priority,
+          status: 'unread',
+          source: 'system',
+          dueDate: expiry,
+          dedupKey,
+          relatedEntity: { kind: 'vehicle', id: vehicle._id },
+          metadata: {
+            documentType: documentLabel,
+            reminderWindow: windowTag,
+            daysRemaining: daysLeft,
+          },
+        });
+      }
+
+      if (allowDocExpiryEmails && ownerUser?.email) {
+        const memKey = `${String(userId)}:${dedupKey}`;
+        if (!allowDocExpiryAlerts && recentEmailOnlyExpiryKeys.has(memKey)) {
+          return;
+        }
+        const emailResult = await dispatchEmailSafely(
+          () =>
+            sendDocumentExpiryEmail({
+              to: ownerUser.email,
+              ownerName: ownerUser.fullName || ownerUser.displayName || '',
+              documentType: documentLabel,
+              vehicleId: vehicle._id,
+              vehicleReg: vehicle.registrationNumber || '',
+              vehicleMakeModel: [vehicle.manufacturer, vehicle.model].filter(Boolean).join(' '),
+              expiryDate: expiry,
+              daysRemaining: daysLeft,
+            }),
+          `DocumentExpiry:${type}`
+        );
+
+        if (emailResult?.delivered || emailResult?.success) {
+          if (!allowDocExpiryAlerts) {
+            recentEmailOnlyExpiryKeys.add(memKey);
+          }
+          if (createdNotification?._id && typeof Notification.updateOne === 'function') {
+            try {
+              await Notification.updateOne(
+                { _id: createdNotification._id },
+                { $set: { emailSentAt: new Date() } }
+              );
+            } catch {
+              // Non-fatal metadata stamp
+            }
+          }
+        }
+      }
+    };
 
     for (const vehicle of vehicles) {
+      const vehicleLabel = [vehicle.manufacturer, vehicle.model].filter(Boolean).join(' ') || 'Vehicle';
+
       // 1. Insurance Expiry Check
-      if (vehicle.insuranceExpiryDate) {
-        const expiry = new Date(vehicle.insuranceExpiryDate);
-        const diffMs = expiry - now;
-        const daysLeft = Math.ceil(diffMs / (1000 * 60 * 60 * 24));
-
-        if (daysLeft <= 30) {
-          const priority = daysLeft <= 7 ? 'high' : 'medium';
-          const urgency =
-            daysLeft < 0
-              ? 'has expired'
-              : daysLeft === 0
-              ? 'expires today'
-              : `expires in ${daysLeft} day${daysLeft === 1 ? '' : 's'}`;
-          const formattedDate = expiry.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
-          const title = `Insurance Renewal: ${vehicle.registrationNumber} ${urgency}`;
-          const message = `Comprehensive policy (${vehicle.insuranceCompany || 'Ceylinco General Insurance'}) for ${vehicle.manufacturer} ${vehicle.model} (${vehicle.registrationNumber}) ${urgency} on ${formattedDate}. Renew with your insurer to ensure continuous road coverage.`;
-
-          const existing = await Notification.findOne({
-            userId,
-            vehicleId: vehicle._id,
-            type: 'insurance_expiry',
-            createdAt: { $gte: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000) },
-          });
-
-          if (!existing) {
-            await Notification.create({
-              userId,
-              vehicleId: vehicle._id,
-              title,
-              message,
-              type: 'insurance_expiry',
-              priority,
-              status: 'unread',
-              source: 'system',
-              dueDate: expiry,
-            });
-          }
-        }
-      }
+      await processExpiryItem({
+        vehicle,
+        expiryDateRaw: vehicle.insuranceExpiryDate,
+        type: 'insurance_expiry',
+        documentLabel: 'Vehicle Insurance',
+        titleBuilder: ({ urgency }) => `Insurance Renewal: ${vehicle.registrationNumber} ${urgency}`,
+        messageBuilder: ({ urgency, formattedDate }) => {
+          const insurerPart = vehicle.insuranceCompany ? ` (${vehicle.insuranceCompany})` : '';
+          return `Insurance policy${insurerPart} for ${vehicleLabel} (${vehicle.registrationNumber}) ${urgency} on ${formattedDate}. Renew with your insurer to ensure continuous road coverage.`;
+        },
+      });
 
       // 2. Revenue License Expiry Check
-      if (vehicle.revenueLicenseExpiryDate) {
-        const expiry = new Date(vehicle.revenueLicenseExpiryDate);
-        const diffMs = expiry - now;
-        const daysLeft = Math.ceil(diffMs / (1000 * 60 * 60 * 24));
-
-        if (daysLeft <= 30) {
-          const priority = daysLeft <= 7 ? 'high' : 'medium';
-          const urgency =
-            daysLeft < 0
-              ? 'has expired'
-              : daysLeft === 0
-              ? 'expires today'
-              : `expires in ${daysLeft} day${daysLeft === 1 ? '' : 's'}`;
-          const formattedDate = expiry.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
-          const title = `Revenue License: ${vehicle.registrationNumber} ${urgency}`;
-          const message = `Annual Motor Revenue License for ${vehicle.manufacturer} ${vehicle.model} (${vehicle.registrationNumber}) ${urgency} on ${formattedDate}. Please verify valid emission test and insurance certificates are ready for Divisional Secretariat or e-Revenue renewal.`;
-
-          const existing = await Notification.findOne({
-            userId,
-            vehicleId: vehicle._id,
-            type: 'revenue_license_expiry',
-            createdAt: { $gte: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000) },
-          });
-
-          if (!existing) {
-            await Notification.create({
-              userId,
-              vehicleId: vehicle._id,
-              title,
-              message,
-              type: 'revenue_license_expiry',
-              priority,
-              status: 'unread',
-              source: 'system',
-              dueDate: expiry,
-            });
-          }
-        }
-      }
+      await processExpiryItem({
+        vehicle,
+        expiryDateRaw: vehicle.revenueLicenseExpiryDate,
+        type: 'revenue_license_expiry',
+        documentLabel: 'Revenue License',
+        titleBuilder: ({ urgency }) => `Revenue License: ${vehicle.registrationNumber} ${urgency}`,
+        messageBuilder: ({ urgency, formattedDate }) =>
+          `Annual Motor Revenue License for ${vehicleLabel} (${vehicle.registrationNumber}) ${urgency} on ${formattedDate}. Please verify valid emission test and insurance certificates are ready for renewal.`,
+      });
 
       // 3. Emission Test Expiry Check
-      if (vehicle.emissionTestExpiryDate) {
-        const expiry = new Date(vehicle.emissionTestExpiryDate);
-        const diffMs = expiry - now;
-        const daysLeft = Math.ceil(diffMs / (1000 * 60 * 60 * 24));
-
-        if (daysLeft <= 30) {
-          const priority = daysLeft <= 7 ? 'high' : 'medium';
-          const urgency =
-            daysLeft < 0
-              ? 'has expired'
-              : daysLeft === 0
-              ? 'expires today'
-              : `expires in ${daysLeft} day${daysLeft === 1 ? '' : 's'}`;
-          const formattedDate = expiry.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
-          const title = `Emission Test (VET): ${vehicle.registrationNumber} ${urgency}`;
-          const message = `Vehicle Emission Test certificate (${vehicle.emissionTestCompany || 'DriveGreen / Laugfs Eco'}) for ${vehicle.registrationNumber} ${urgency} on ${formattedDate}. Valid VET test certificate is required before revenue license renewal.`;
-
-          const existing = await Notification.findOne({
-            userId,
-            vehicleId: vehicle._id,
-            type: 'emission_test_expiry',
-            createdAt: { $gte: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000) },
-          });
-
-          if (!existing) {
-            await Notification.create({
-              userId,
-              vehicleId: vehicle._id,
-              title,
-              message,
-              type: 'emission_test_expiry',
-              priority,
-              status: 'unread',
-              source: 'system',
-              dueDate: expiry,
-            });
-          }
-        }
-      }
+      await processExpiryItem({
+        vehicle,
+        expiryDateRaw: vehicle.emissionTestExpiryDate,
+        type: 'emission_test_expiry',
+        documentLabel: 'Emission Test Certificate',
+        titleBuilder: ({ urgency }) => `Emission Test (VET): ${vehicle.registrationNumber} ${urgency}`,
+        messageBuilder: ({ urgency, formattedDate }) => {
+          const centerPart = vehicle.emissionTestCompany ? ` (${vehicle.emissionTestCompany})` : '';
+          return `Vehicle Emission Test certificate${centerPart} for ${vehicle.registrationNumber} ${urgency} on ${formattedDate}. A valid emission test certificate is required before revenue license renewal.`;
+        },
+      });
     }
   } catch (err) {
     console.error('Error auto-generating vehicle expiry notifications:', err.message);
@@ -307,6 +318,12 @@ const ALLOWED_NOTIFICATION_FILTER_STATUSES = ['unread', 'read'];
 const ALLOWED_NOTIFICATION_FILTER_PRIORITIES = ['low', 'medium', 'high'];
 const ALLOWED_NOTIFICATION_FILTER_TYPES = [
   'service',
+  'quotation',
+  'invoice',
+  'service_import',
+  'transfer',
+  'garage_verification',
+  'account_status',
   'insurance_expiry',
   'revenue_license_expiry',
   'emission_test_expiry',
@@ -1156,6 +1173,7 @@ module.exports = {
   ALLOWED_NOTIFICATION_FILTER_TYPES,
   resolveNotificationSettings,
   shouldCreateNotification,
+  checkAndGenerateExpiryNotifications,
   createNotification,
   getNotifications,
   getNotificationById,

@@ -110,6 +110,30 @@ const notificationSchema = new mongoose.Schema(
       ref: 'VehicleDocument',
       default: null,
     },
+    relatedEntity: {
+      kind: {
+        type: String,
+        trim: true,
+        default: '',
+      },
+      id: {
+        type: mongoose.Schema.Types.Mixed,
+        default: null,
+      },
+    },
+    metadata: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
+    dedupKey: {
+      type: String,
+      trim: true,
+      default: null,
+    },
+    emailSentAt: {
+      type: Date,
+      default: null,
+    },
     isDismissed: {
       type: Boolean,
       default: false,
@@ -139,6 +163,9 @@ notificationSchema.index({ vehicleId: 1, reminderDate: 1 });
 
 // Sparse index for querying upcoming due dates
 notificationSchema.index({ dueDate: 1 }, { sparse: true });
+
+// Sparse deduplication index for recurring expiry/system reminders
+notificationSchema.index({ userId: 1, dedupKey: 1 }, { sparse: true });
 
 const Notification = mongoose.model('Notification', notificationSchema);
 

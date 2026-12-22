@@ -22,6 +22,8 @@ const SUITES = [
   'test_fix7_auth_release_hardening.js',
   'test_fix8_final_release_patch.js',
   'test_fix9_p2_cleanup.js',
+  'test_email_notifications_integration.js',
+  'test_vehicle_lookup_sync.js',
 ];
 
 let passed = 0;
