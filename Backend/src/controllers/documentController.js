@@ -318,6 +318,35 @@ const createVehicleDocument = async (req, res, next) => {
       await document.save();
     }
 
+    // Keep Vehicle regulatory expiry dates synchronized when compliance documents are uploaded
+    if (parsedExpiryDate && typeof vehicle.save === 'function') {
+      try {
+        const docTypeLower = String(documentType).trim().toLowerCase();
+        let vehicleComplianceUpdated = false;
+        if (docTypeLower.includes('insurance')) {
+          vehicle.insuranceExpiryDate = parsedExpiryDate;
+          if (req.body.provider && typeof req.body.provider === 'string' && req.body.provider.trim()) {
+            vehicle.insuranceCompany = req.body.provider.trim();
+          }
+          vehicleComplianceUpdated = true;
+        } else if (docTypeLower.includes('revenue') && (docTypeLower.includes('license') || docTypeLower.includes('licence'))) {
+          vehicle.revenueLicenseExpiryDate = parsedExpiryDate;
+          vehicleComplianceUpdated = true;
+        } else if (docTypeLower.includes('emission') || docTypeLower.includes('vet')) {
+          vehicle.emissionTestExpiryDate = parsedExpiryDate;
+          if (req.body.provider && typeof req.body.provider === 'string' && req.body.provider.trim()) {
+            vehicle.emissionTestCompany = req.body.provider.trim();
+          }
+          vehicleComplianceUpdated = true;
+        }
+        if (vehicleComplianceUpdated) {
+          await vehicle.save();
+        }
+      } catch (syncErr) {
+        console.warn('[Document Compliance Sync Notice]:', syncErr.message);
+      }
+    }
+
     // Audit Trail logging (BRULE-04)
     await AuditLog.create({
       action: 'DOCUMENT_UPLOADED',

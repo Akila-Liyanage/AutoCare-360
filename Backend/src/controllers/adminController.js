@@ -4,6 +4,15 @@ const Vehicle = require('../models/Vehicle');
 const ServiceRecord = require('../models/ServiceRecord');
 const AuditLog = require('../models/AuditLog');
 const Expense = require('../models/Expense');
+const {
+  createUserNotification,
+  dispatchEmailSafely,
+} = require('../services/notificationService');
+const {
+  sendGarageApprovedEmail,
+  sendGarageRejectedEmail,
+  sendAccountStatusEmail,
+} = require('../services/emailService');
 
 const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -142,6 +151,34 @@ const verifyGarage = async (req, res, next) => {
       },
     });
 
+    // Critical in-app notification + verification approval email for Garage
+    const workshopLabel = garage.workshopName || garage.displayName || garage.fullName;
+    await createUserNotification({
+      userId: garage._id,
+      userDoc: garage,
+      title: 'Garage account approved',
+      message: `Your garage account for ${workshopLabel} has been verified and activated on AutoCare 360. You can now sign in and manage verified vehicle services.`,
+      type: 'garage_verification',
+      priority: 'high',
+      source: 'system',
+      relatedEntity: { kind: 'user', id: garage._id },
+      metadata: { status: 'active', verifiedAt: garage.verifiedAt },
+      preferenceCategory: 'critical',
+    });
+
+    if (garage.email) {
+      await dispatchEmailSafely(
+        () =>
+          sendGarageApprovedEmail({
+            to: garage.email,
+            workshopName: workshopLabel,
+            fullName: garage.fullName,
+            verifiedAt: garage.verifiedAt,
+          }),
+        'AdminVerifyGarage'
+      );
+    }
+
     return res.status(200).json({
       success: true,
       message: `Garage partner "${garage.fullName}" has been verified and activated.`,
@@ -199,6 +236,7 @@ const updateGarageStatus = async (req, res, next) => {
       });
     }
 
+    const oldStatus = garage.status;
     garage.status = status;
     if (status === 'suspended') {
       if (sanitizedReason) {
@@ -223,6 +261,104 @@ const updateGarageStatus = async (req, res, next) => {
         ...(sanitizedReason ? { rejectionReason: sanitizedReason } : {}),
       },
     });
+
+    // Critical in-app notification + status email for Garage
+    const workshopLabel = garage.workshopName || garage.displayName || garage.fullName;
+    if (status === 'active') {
+      await createUserNotification({
+        userId: garage._id,
+        userDoc: garage,
+        title: 'Garage account approved',
+        message: `Your garage account for ${workshopLabel} is now active on AutoCare 360. You can sign in and access garage workflows.`,
+        type: 'garage_verification',
+        priority: 'high',
+        source: 'system',
+        relatedEntity: { kind: 'user', id: garage._id },
+        metadata: { oldStatus, newStatus: status, verifiedAt: garage.verifiedAt },
+        preferenceCategory: 'critical',
+      });
+
+      if (garage.email) {
+        await dispatchEmailSafely(
+          () =>
+            oldStatus === 'pending'
+              ? sendGarageApprovedEmail({
+                  to: garage.email,
+                  workshopName: workshopLabel,
+                  fullName: garage.fullName,
+                  verifiedAt: garage.verifiedAt,
+                })
+              : sendAccountStatusEmail({
+                  to: garage.email,
+                  fullName: garage.fullName,
+                  workshopName: workshopLabel,
+                  role: garage.role,
+                  newStatus: status,
+                }),
+          'AdminUpdateGarageStatus'
+        );
+      }
+    } else if (status === 'suspended') {
+      const reasonSuffix = sanitizedReason ? ` Reason: ${sanitizedReason}` : '';
+      await createUserNotification({
+        userId: garage._id,
+        userDoc: garage,
+        title: oldStatus === 'pending' ? 'Garage verification rejected' : 'Garage account suspended',
+        message: `Your garage account for ${workshopLabel} has been set to ${status}.${reasonSuffix}`,
+        type: 'garage_verification',
+        priority: 'high',
+        source: 'system',
+        relatedEntity: { kind: 'user', id: garage._id },
+        metadata: {
+          oldStatus,
+          newStatus: status,
+          ...(sanitizedReason ? { rejectionReason: sanitizedReason } : {}),
+        },
+        preferenceCategory: 'critical',
+      });
+
+      if (garage.email) {
+        await dispatchEmailSafely(
+          () =>
+            sendGarageRejectedEmail({
+              to: garage.email,
+              workshopName: workshopLabel,
+              fullName: garage.fullName,
+              status,
+              rejectionReason: sanitizedReason,
+            }),
+          'AdminUpdateGarageStatus'
+        );
+      }
+    } else if (oldStatus !== status) {
+      await createUserNotification({
+        userId: garage._id,
+        userDoc: garage,
+        title: 'Garage account status updated',
+        message: `Your garage account for ${workshopLabel} status has been changed to ${status}.`,
+        type: 'account_status',
+        priority: 'high',
+        source: 'system',
+        relatedEntity: { kind: 'user', id: garage._id },
+        metadata: { oldStatus, newStatus: status },
+        preferenceCategory: 'critical',
+      });
+
+      if (garage.email) {
+        await dispatchEmailSafely(
+          () =>
+            sendAccountStatusEmail({
+              to: garage.email,
+              fullName: garage.fullName,
+              workshopName: workshopLabel,
+              role: garage.role,
+              newStatus: status,
+              reason: sanitizedReason,
+            }),
+          'AdminUpdateGarageStatus'
+        );
+      }
+    }
 
     return res.status(200).json({
       success: true,
@@ -566,6 +702,71 @@ const updateUserStatus = async (req, res, next) => {
         reason: reason || 'Status modified by administrator',
       },
     });
+
+    // Critical/system notification + email for important account status changes
+    const sanitizedReason = typeof reason === 'string' ? reason.trim().slice(0, 500) : '';
+    if (oldStatus !== status) {
+      const displayTarget = user.workshopName || user.fullName || 'your account';
+      const statusTitle =
+        status === 'suspended'
+          ? 'Account suspended'
+          : status === 'active'
+          ? user.role === 'garage' && oldStatus === 'pending'
+            ? 'Garage account approved'
+            : 'Account reactivated'
+          : 'Account status updated';
+      const reasonSuffix = sanitizedReason ? ` Note: ${sanitizedReason}` : '';
+
+      await createUserNotification({
+        userId: user._id,
+        userDoc: user,
+        title: statusTitle,
+        message: `Your AutoCare 360 account (${displayTarget}) status has been updated from ${oldStatus || 'unknown'} to ${status}.${reasonSuffix}`,
+        type: user.role === 'garage' && oldStatus === 'pending' ? 'garage_verification' : 'account_status',
+        priority: 'high',
+        source: 'system',
+        relatedEntity: { kind: 'user', id: user._id },
+        metadata: {
+          oldStatus,
+          newStatus: status,
+          ...(sanitizedReason ? { reason: sanitizedReason } : {}),
+        },
+        preferenceCategory: 'critical',
+      });
+
+      if (user.email && (status === 'suspended' || status === 'active')) {
+        await dispatchEmailSafely(
+          () => {
+            if (user.role === 'garage' && status === 'active' && oldStatus === 'pending') {
+              return sendGarageApprovedEmail({
+                to: user.email,
+                workshopName: user.workshopName || user.displayName || user.fullName,
+                fullName: user.fullName,
+                verifiedAt: user.verifiedAt || new Date(),
+              });
+            }
+            if (user.role === 'garage' && status === 'suspended') {
+              return sendGarageRejectedEmail({
+                to: user.email,
+                workshopName: user.workshopName || user.displayName || user.fullName,
+                fullName: user.fullName,
+                status,
+                rejectionReason: sanitizedReason,
+              });
+            }
+            return sendAccountStatusEmail({
+              to: user.email,
+              fullName: user.fullName,
+              workshopName: user.workshopName || '',
+              role: user.role,
+              newStatus: status,
+              reason: sanitizedReason,
+            });
+          },
+          'AdminUpdateUserStatus'
+        );
+      }
+    }
 
     return res.status(200).json({
       success: true,

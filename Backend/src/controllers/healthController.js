@@ -4,6 +4,7 @@ const ServiceRecord = require('../models/ServiceRecord');
 const VehicleDocument = require('../models/VehicleDocument');
 const Quotation = require('../models/Quotation');
 const GarageInvoice = require('../models/GarageInvoice');
+const { isValidVinOrChassis } = require('../utils/vehicleIdentifier');
 
 // @desc    Calculate and generate AI Vehicle Health Assessment & Trust Score (BR-09, FR-10)
 // @route   GET /api/vehicles/:id/health-score
@@ -202,7 +203,7 @@ const getVehicleHealthScore = async (req, res, next) => {
     // Multi-factor mathematical index evaluating profile completeness, authenticity, and compliance
     // Component A: Identity & Technical Specifications Completeness (Max 25 pts)
     let identityScore = 0;
-    if (vehicle.vin && vehicle.vin.trim().length === 17) identityScore += 10;
+    if (vehicle.vin && isValidVinOrChassis(vehicle.vin)) identityScore += 10;
     else if (vehicle.vin) identityScore += 5;
     if (vehicle.engineNumber && vehicle.engineNumber.trim()) identityScore += 5;
     if (vehicle.color && vehicle.fuelType && vehicle.transmission) identityScore += 5;
