@@ -4,11 +4,25 @@ const mongoose = require('mongoose');
 const Vehicle = require('../models/Vehicle');
 const AuditLog = require('../models/AuditLog');
 const {
+  createUserNotification,
+  shouldSendEmailNotification,
+  dispatchEmailSafely,
+  resolveRecipientUser,
+} = require('../services/notificationService');
+const { sendQuotationStatusEmail } = require('../services/emailService');
+const {
   ALLOWED_IMAGE_EXTENSIONS,
   resolveSafeStoredFilePath,
   containsFilesystemPath,
   safeUnlink,
 } = require('../utils/uploadSecurity');
+const {
+  normalizeRegistrationNumber,
+  normalizeVinOrChassis,
+  isValidVinOrChassis,
+  buildSeparatorInsensitiveExactRegex,
+  buildVehicleIdentifierQuery,
+} = require('../utils/vehicleIdentifier');
 
 const VEHICLE_UPLOAD_DIR = path.join(__dirname, '../../uploads/vehicles');
 const currentYear = new Date().getFullYear();
@@ -162,16 +176,24 @@ const createVehicle = async (req, res, next) => {
       });
     }
 
-    const normalizedVin = String(vin).trim().toUpperCase();
+    const normalizedVin = normalizeVinOrChassis(vin);
+    const normalizedRegistration = normalizeRegistrationNumber(registrationNumber);
 
-    // VIN format validation (17 alphanumeric characters excluding I, O, Q)
-    const vinRegex = /^[A-HJ-NPR-Z0-9]{17}$/;
-    if (!vinRegex.test(normalizedVin)) {
+    if (!normalizedRegistration || normalizedRegistration.replace(/[^A-Z0-9]/g, '').length < 2) {
+      cleanupUploadedFile(req.file);
+      return res.status(400).json({
+        success: false,
+        message: 'Please provide a valid license plate / registration number.',
+      });
+    }
+
+    // VIN / Chassis format validation (17-char ISO 3779 VIN or 9-20 char regional/JDM chassis number)
+    if (!isValidVinOrChassis(normalizedVin)) {
       cleanupUploadedFile(req.file);
       return res.status(400).json({
         success: false,
         message:
-          'VIN must be a valid 17-character alphanumeric identifier (excluding letters I, O, and Q).',
+          'VIN / Chassis number must be a valid 17-character ISO VIN (excluding letters I, O, and Q) or a 9–20 character chassis number (e.g. NZT260-3184920).',
       });
     }
 
@@ -195,8 +217,13 @@ const createVehicle = async (req, res, next) => {
       });
     }
 
-    // Check for duplicate VIN before database insert
-    const existingVehicle = await Vehicle.findOne({ vin: normalizedVin });
+    // Check for duplicate VIN / Chassis number (separator-insensitive) before database insert
+    const duplicateVinRegex = buildSeparatorInsensitiveExactRegex(normalizedVin);
+    const existingVehicle = await Vehicle.findOne(
+      duplicateVinRegex
+        ? { $or: [{ vin: normalizedVin }, { vin: duplicateVinRegex }] }
+        : { vin: normalizedVin }
+    );
     if (existingVehicle) {
       cleanupUploadedFile(req.file);
       return res.status(409).json({
@@ -225,7 +252,7 @@ const createVehicle = async (req, res, next) => {
     // Persist vehicle tied strictly to the authenticated owner
     const vehicle = await Vehicle.create({
       ownerId: req.user._id,
-      registrationNumber: String(registrationNumber).trim().toUpperCase(),
+      registrationNumber: normalizedRegistration,
       vin: normalizedVin,
       engineNumber: engineNumber ? String(engineNumber).trim().toUpperCase() : '',
       vehicleType: vehicleType || 'Sedan',
@@ -426,8 +453,15 @@ const updateVehicle = async (req, res, next) => {
     }
 
     // Updatable fields
-    if (req.body.registrationNumber) {
-      vehicle.registrationNumber = String(req.body.registrationNumber).trim().toUpperCase();
+    if (req.body.registrationNumber !== undefined && String(req.body.registrationNumber).trim() !== '') {
+      const normalizedReg = normalizeRegistrationNumber(req.body.registrationNumber);
+      if (normalizedReg.replace(/[^A-Z0-9]/g, '').length < 2) {
+        return res.status(400).json({
+          success: false,
+          message: 'Please provide a valid license plate / registration number.',
+        });
+      }
+      vehicle.registrationNumber = normalizedReg;
     }
     if (req.body.engineNumber !== undefined) {
       vehicle.engineNumber = String(req.body.engineNumber).trim().toUpperCase();
@@ -604,10 +638,12 @@ const formatGarageLookupVehicle = (vehicle) => {
   return {
     _id: vehicle._id,
     registrationNumber: vehicle.registrationNumber,
+    vin: vehicle.vin,
     manufacturer: vehicle.manufacturer,
     model: vehicle.model,
     manufacturingYear: vehicle.manufacturingYear,
     currentMileage: vehicle.currentMileage,
+    status: vehicle.status || 'Active',
     ...(ownerName ? { ownerId: { fullName: ownerName } } : {}),
   };
 };
@@ -636,50 +672,15 @@ const publicSearchVehicle = async (req, res, next) => {
     const { query, search, vin, regNumber, registrationNumber } = req.query || {};
     const rawTerm = query ?? search ?? vin ?? regNumber ?? registrationNumber ?? '';
 
-    if (typeof rawTerm !== 'string') {
+    const idQuery = buildVehicleIdentifierQuery(rawTerm, { includeVin: true });
+    if (!idQuery.valid) {
       return res.status(400).json({
         success: false,
-        message: 'Please provide a valid VIN or registration number.',
+        message: idQuery.message,
       });
     }
 
-    const trimmedTerm = rawTerm.trim();
-    if (!trimmedTerm) {
-      return res.status(400).json({
-        success: false,
-        message: 'Please provide a VIN or registration number to search.',
-      });
-    }
-
-    if (trimmedTerm.length < 2 || trimmedTerm.length > 64 || !/^[A-Za-z0-9\s-]+$/.test(trimmedTerm)) {
-      return res.status(400).json({
-        success: false,
-        message: 'Invalid VIN or registration number format.',
-      });
-    }
-
-    const alphanumericCount = trimmedTerm.replace(/[^A-Za-z0-9]/g, '').length;
-    if (alphanumericCount < 2) {
-      return res.status(400).json({
-        success: false,
-        message: 'Invalid VIN or registration number format.',
-      });
-    }
-
-    const normalizedTerm = trimmedTerm.replace(/\s+/g, ' ').toUpperCase();
-    const compactTerm = trimmedTerm.replace(/\s+/g, '').toUpperCase();
-    const exactNormalizedRegex = new RegExp(`^${escapeRegex(normalizedTerm)}$`, 'i');
-    const exactCompactRegex = new RegExp(`^${escapeRegex(compactTerm)}$`, 'i');
-
-    const vehicle = await Vehicle.findOne({
-      $or: [
-        { registrationNumber: normalizedTerm },
-        { registrationNumber: compactTerm },
-        { registrationNumber: exactNormalizedRegex },
-        { registrationNumber: exactCompactRegex },
-        { vin: compactTerm },
-      ],
-    }).select(
+    const vehicle = await Vehicle.findOne(idQuery.filter).select(
       'registrationNumber manufacturer model manufacturingYear vehicleType fuelType transmission color status imageUrl'
     );
 
@@ -724,55 +725,18 @@ const lookupVehicle = async (req, res, next) => {
       });
     }
 
-    const { regNumber, registrationNumber, vin, query } = req.query || {};
-    const rawTerm = regNumber ?? registrationNumber ?? vin ?? query ?? '';
+    const { regNumber, registrationNumber, vin, chassisNumber, query } = req.query || {};
+    const rawTerm = regNumber ?? registrationNumber ?? vin ?? chassisNumber ?? query ?? '';
 
-    if (typeof rawTerm !== 'string') {
+    const idQuery = buildVehicleIdentifierQuery(rawTerm, { includeVin: true });
+    if (!idQuery.valid) {
       return res.status(400).json({
         success: false,
-        message: 'Please provide a valid registration number or VIN to look up.',
+        message: idQuery.message,
       });
     }
 
-    const trimmedTerm = rawTerm.trim();
-    if (!trimmedTerm) {
-      return res.status(400).json({
-        success: false,
-        message: 'Please provide a registration number or VIN to look up.',
-      });
-    }
-
-    if (trimmedTerm.length < 2 || trimmedTerm.length > 64 || !/^[A-Za-z0-9\s-]+$/.test(trimmedTerm)) {
-      return res.status(400).json({
-        success: false,
-        message: 'Invalid registration number or VIN format.',
-      });
-    }
-
-    const normalizedTerm = trimmedTerm.replace(/\s+/g, ' ').toUpperCase();
-    const compactTerm = trimmedTerm.replace(/\s+/g, '').toUpperCase();
-    const alphanumericCount = trimmedTerm.replace(/[^A-Za-z0-9]/g, '').length;
-
-    if (alphanumericCount < 2) {
-      return res.status(400).json({
-        success: false,
-        message: 'Invalid registration number or VIN format.',
-      });
-    }
-
-    const exactNormalizedRegex = new RegExp(`^${escapeRegex(normalizedTerm)}$`, 'i');
-    const exactCompactRegex = new RegExp(`^${escapeRegex(compactTerm)}$`, 'i');
-
-    const identifierFilter = {
-      $or: [
-        { registrationNumber: normalizedTerm },
-        { registrationNumber: compactTerm },
-        { registrationNumber: exactNormalizedRegex },
-        { registrationNumber: exactCompactRegex },
-        { vin: compactTerm },
-        { vin: exactCompactRegex },
-      ],
-    };
+    const identifierFilter = idQuery.filter;
 
     const queryFilter =
       role === 'owner'
@@ -1182,31 +1146,66 @@ const updateQuotationStatus = async (req, res, next) => {
     quotation.status = status;
     await quotation.save();
 
-    // If accepted by owner, notify garage immediately
+    // When owner accepts or declines a quotation, notify garage via in-app notification + email
     const targetGarageId = quotation.garageId?._id ? quotation.garageId._id : quotation.garageId;
-    if (status === 'accepted' && targetGarageId) {
+    if ((status === 'accepted' || status === 'declined') && targetGarageId) {
       try {
+        const vehicleMakeModel = [vehicle?.manufacturer, vehicle?.model].filter(Boolean).join(' ');
         const vehicleInfo = vehicle
-          ? `${vehicle.manufacturer || ''} ${vehicle.model || ''} (${vehicle.registrationNumber || ''})`
+          ? `${vehicleMakeModel || 'Vehicle'} (${vehicle.registrationNumber || ''})`.trim()
           : 'Vehicle';
+        const ownerName = req.user.fullName || req.user.displayName || 'Vehicle Owner';
+        const isAccepted = status === 'accepted';
+        const garageUser = await resolveRecipientUser(targetGarageId);
 
-        await Notification.create({
+        await createUserNotification({
           userId: targetGarageId,
-          title: 'Quotation Accepted by Customer',
-          message: `Customer ${req.user.fullName || req.user.displayName || 'Vehicle Owner'} accepted quotation ${quotation.quotationNumber} (LKR ${(quotation.totalAmount || 0).toLocaleString()}) for ${vehicleInfo}. Service authorized.`,
-          type: 'service',
-          priority: 'high',
-          status: 'unread',
+          userDoc: garageUser,
+          vehicleId: vehicle?._id || quotation.vehicleId || null,
+          title: isAccepted ? 'Quotation Accepted by Customer' : 'Quotation Declined by Customer',
+          message: isAccepted
+            ? `Customer ${ownerName} accepted quotation ${quotation.quotationNumber} (LKR ${(quotation.totalAmount || 0).toLocaleString()}) for ${vehicleInfo}. Service authorized.`
+            : `Customer ${ownerName} declined quotation ${quotation.quotationNumber} (LKR ${(quotation.totalAmount || 0).toLocaleString()}) for ${vehicleInfo}.`,
+          type: 'quotation',
+          priority: isAccepted ? 'high' : 'medium',
           source: 'service',
+          relatedEntity: { kind: 'quotation', id: quotation._id },
+          preferenceCategory: 'serviceReminders',
+          notificationModel: Notification,
         });
 
+        if (garageUser?.email) {
+          const allowQuotationEmail = await shouldSendEmailNotification(
+            targetGarageId,
+            'quotationEmails',
+            garageUser
+          );
+          if (allowQuotationEmail) {
+            await dispatchEmailSafely(
+              () =>
+                sendQuotationStatusEmail({
+                  to: garageUser.email,
+                  garageName:
+                    garageUser.workshopName || garageUser.displayName || garageUser.fullName || '',
+                  ownerName,
+                  vehicleReg: vehicle?.registrationNumber || '',
+                  vehicleMakeModel,
+                  quotationNumber: quotation.quotationNumber,
+                  status,
+                  totalAmount: quotation.totalAmount,
+                }),
+              'QuotationStatusUpdated'
+            );
+          }
+        }
+
         await AuditLog.create({
-          action: 'QUOTATION_ACCEPTED_BY_OWNER',
+          action: isAccepted ? 'QUOTATION_ACCEPTED_BY_OWNER' : 'QUOTATION_DECLINED_BY_OWNER',
           vehicleId: vehicle?._id || quotation.vehicleId,
           actorId: req.user._id,
           actorRole: req.user.role,
-          actorName: req.user.fullName || req.user.displayName,
-          notes: `Quotation ${quotation.quotationNumber} approved with amount LKR ${quotation.totalAmount}`,
+          actorName: ownerName,
+          notes: `Quotation ${quotation.quotationNumber} ${status} with amount LKR ${quotation.totalAmount}`,
         });
       } catch (err) {
         console.warn('[Quotation Status Notification]:', err.message);

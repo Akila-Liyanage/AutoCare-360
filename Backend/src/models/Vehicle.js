@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { isValidVinOrChassis } = require('../utils/vehicleIdentifier');
 
 const currentYear = new Date().getFullYear();
 
@@ -15,6 +16,7 @@ const vehicleSchema = new mongoose.Schema(
       required: [true, 'License plate / registration number is required'],
       trim: true,
       uppercase: true,
+      index: true,
     },
     vin: {
       type: String,
@@ -22,10 +24,11 @@ const vehicleSchema = new mongoose.Schema(
       unique: true,
       trim: true,
       uppercase: true,
-      match: [
-        /^[A-HJ-NPR-Z0-9]{17}$/,
-        'VIN must be a valid 17-character alphanumeric identifier (excluding letters I, O, Q)',
-      ],
+      validate: {
+        validator: (value) => isValidVinOrChassis(value),
+        message:
+          'VIN / Chassis number must be a valid 17-character ISO VIN (excluding I, O, Q) or a 9–20 character chassis number (e.g. NZT260-3184920)',
+      },
       index: true,
     },
     engineNumber: {

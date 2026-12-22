@@ -8,11 +8,19 @@ const AuditLog = require('../models/AuditLog');
 const Expense = require('../models/Expense');
 const Notification = require('../models/Notification');
 const GarageInvoice = require('../models/GarageInvoice');
+const {
+  createUserNotification,
+  shouldSendEmailNotification,
+  dispatchEmailSafely,
+  resolveRecipientUser,
+} = require('../services/notificationService');
+const { sendServiceNotificationEmail } = require('../services/emailService');
 const { documentUploadDir } = require('../middlewares/documentUpload');
 const {
   ALLOWED_DOCUMENT_EXTENSIONS,
   resolveSafeStoredFilePath,
 } = require('../utils/uploadSecurity');
+const { buildVehicleIdentifierQuery } = require('../utils/vehicleIdentifier');
 
 const SERVICE_FILE_URL_PREFIX = '/api/documents/files/';
 
@@ -106,16 +114,12 @@ const createServiceRecord = async (req, res, next) => {
 
     if (!targetVehicleId && (req.body.registrationNumber || req.body.regNumber)) {
       const reg = String(req.body.registrationNumber || req.body.regNumber).trim();
-      const escapedReg = reg.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const cleanReg = reg.replace(/\s+/g, '').toUpperCase();
-      const foundVeh = await Vehicle.findOne({
-        $or: [
-          { registrationNumber: new RegExp(`^${escapedReg}$`, 'i') },
-          { registrationNumber: cleanReg },
-        ],
-      });
-      if (foundVeh) {
-        targetVehicleId = foundVeh._id;
+      const idQuery = buildVehicleIdentifierQuery(reg, { includeVin: true });
+      if (idQuery.valid && idQuery.filter) {
+        const foundVeh = await Vehicle.findOne(idQuery.filter);
+        if (foundVeh) {
+          targetVehicleId = foundVeh._id;
+        }
       }
     }
 
@@ -350,26 +354,48 @@ const createServiceRecord = async (req, res, next) => {
       }
     }
 
-    // Auto-sync Notification for Vehicle Owner (BR-04, FR-06: Notifications & Reminders)
+    // Auto-sync Notification + optional Email for Vehicle Owner (BR-04, FR-06: Notifications & Reminders)
     try {
-      const { shouldCreateNotification } = require('./notificationController');
-      const allowServiceNotification = await shouldCreateNotification(
-        vehicle.ownerId,
-        'serviceReminders'
-      );
+      const ownerUser = await resolveRecipientUser(vehicle.ownerId);
 
-      if (allowServiceNotification) {
-        await Notification.create({
-          userId: vehicle.ownerId,
-          vehicleId: vehicle._id,
-          title: isGarage ? 'New Certified Service Record' : 'Service Record Logged',
-          message: `${resolvedGarageName} recorded a maintenance milestone (${serviceRecord.serviceType}) for your ${vehicle.manufacturer} ${vehicle.model} (${vehicle.registrationNumber}).`,
-          type: 'service',
-          priority: 'medium',
-          status: 'unread',
-          source: 'service',
-          relatedServiceRecordId: serviceRecord._id,
-        });
+      await createUserNotification({
+        userId: vehicle.ownerId,
+        userDoc: ownerUser,
+        vehicleId: vehicle._id,
+        title: isGarage ? 'New Certified Service Record' : 'Service Record Logged',
+        message: `${resolvedGarageName} recorded a maintenance milestone (${serviceRecord.serviceType}) for your ${vehicle.manufacturer} ${vehicle.model} (${vehicle.registrationNumber}).`,
+        type: 'service',
+        priority: 'medium',
+        source: 'service',
+        relatedServiceRecordId: serviceRecord._id,
+        relatedEntity: { kind: 'service_record', id: serviceRecord._id },
+        preferenceCategory: 'serviceReminders',
+        notificationModel: Notification,
+      });
+
+      if (isGarage && ownerUser?.email) {
+        const allowServiceEmail = await shouldSendEmailNotification(
+          vehicle.ownerId,
+          'serviceEmails',
+          ownerUser
+        );
+        if (allowServiceEmail) {
+          await dispatchEmailSafely(
+            () =>
+              sendServiceNotificationEmail({
+                to: ownerUser.email,
+                ownerName: ownerUser.fullName || ownerUser.displayName || '',
+                vehicleReg: vehicle.registrationNumber,
+                vehicleMakeModel: [vehicle.manufacturer, vehicle.model].filter(Boolean).join(' '),
+                garageName: resolvedGarageName,
+                serviceDate: serviceRecord.serviceDate,
+                serviceType: serviceRecord.serviceType,
+                totalCost: serviceRecord.totalCost,
+                verificationStatus: serviceRecord.verificationStatus,
+              }),
+            'VerifiedServiceRecord'
+          );
+        }
       }
     } catch (notifErr) {
       console.warn('[Notification Sync Notice]:', notifErr.message);

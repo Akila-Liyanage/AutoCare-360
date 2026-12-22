@@ -6,6 +6,16 @@ const AuditLog = require('../models/AuditLog');
 const ShareLink = require('../models/ShareLink');
 const VehicleDocument = require('../models/VehicleDocument');
 const Expense = require('../models/Expense');
+const {
+  createUserNotification,
+  shouldSendEmailNotification,
+  dispatchEmailSafely,
+  resolveRecipientUser,
+} = require('../services/notificationService');
+const {
+  sendTransferRequestEmail,
+  sendTransferStatusEmail,
+} = require('../services/emailService');
 
 // Helper to verify if user is the intended recipient of a transfer request
 const isRecipient = (transfer, user) => {
@@ -164,6 +174,51 @@ const createTransferRequest = async (req, res, next) => {
         recipientName: transferRequest.recipientName,
       },
     });
+
+    // Notify intended recipient (in-app if registered + email) without exposing excess PII
+    try {
+      const senderName = req.user.fullName || req.user.displayName || 'Vehicle Owner';
+      const vehicleMakeModel = [vehicle.manufacturer, vehicle.model].filter(Boolean).join(' ');
+      const vehicleLabel = `${vehicleMakeModel || 'Vehicle'} (${vehicle.registrationNumber || ''})`.trim();
+
+      if (toOwnerId) {
+        await createUserNotification({
+          userId: toOwnerId,
+          userDoc: recipientUser,
+          vehicleId: vehicle._id,
+          title: 'Incoming Vehicle Transfer Request',
+          message: `${senderName} has initiated an ownership transfer for ${vehicleLabel}. Review and respond in Ownership Transfers.`,
+          type: 'transfer',
+          priority: 'high',
+          source: 'system',
+          relatedEntity: { kind: 'transfer', id: transferRequest._id },
+          preferenceCategory: 'inAppNotifications',
+        });
+      }
+
+      const allowTransferEmail = await shouldSendEmailNotification(
+        toOwnerId,
+        'transferEmails',
+        recipientUser
+      );
+      if (allowTransferEmail) {
+        await dispatchEmailSafely(
+          () =>
+            sendTransferRequestEmail({
+              to: normalizedRecipientEmail,
+              recipientName: transferRequest.recipientName || '',
+              senderName,
+              vehicleReg: vehicle.registrationNumber || '',
+              vehicleMakeModel,
+              transferReason: transferRequest.transferReason || '',
+              message: transferRequest.message || '',
+            }),
+          'TransferRequested'
+        );
+      }
+    } catch (notifErr) {
+      console.warn('[Transfer Request Notification]:', notifErr.message);
+    }
 
     return res.status(201).json({
       success: true,
@@ -473,6 +528,51 @@ const acceptTransferRequest = async (req, res, next) => {
       },
     });
 
+    // Notify original sender that transfer was accepted & completed
+    try {
+      const senderUser = await resolveRecipientUser(transfer.fromOwnerId);
+      const actorName = req.user.fullName || req.user.displayName || 'New Owner';
+      const vehicleMakeModel = [vehicle.manufacturer, vehicle.model].filter(Boolean).join(' ');
+      const vehicleLabel = `${vehicleMakeModel || 'Vehicle'} (${vehicle.registrationNumber || ''})`.trim();
+
+      await createUserNotification({
+        userId: transfer.fromOwnerId,
+        userDoc: senderUser,
+        vehicleId: vehicle._id,
+        title: 'Vehicle Transfer Accepted',
+        message: `${actorName} accepted your ownership transfer request for ${vehicleLabel}. Ownership has been transferred and active share links were revoked.`,
+        type: 'transfer',
+        priority: 'high',
+        source: 'system',
+        relatedEntity: { kind: 'transfer', id: transfer._id },
+        preferenceCategory: 'inAppNotifications',
+      });
+
+      if (senderUser?.email) {
+        const allowTransferEmail = await shouldSendEmailNotification(
+          transfer.fromOwnerId,
+          'transferEmails',
+          senderUser
+        );
+        if (allowTransferEmail) {
+          await dispatchEmailSafely(
+            () =>
+              sendTransferStatusEmail({
+                to: senderUser.email,
+                recipientName: senderUser.fullName || senderUser.displayName || '',
+                actorName,
+                vehicleReg: vehicle.registrationNumber || '',
+                vehicleMakeModel,
+                status: 'completed',
+              }),
+            'TransferAccepted'
+          );
+        }
+      }
+    } catch (notifErr) {
+      console.warn('[Transfer Accepted Notification]:', notifErr.message);
+    }
+
     return res.status(200).json({
       success: true,
       message: 'Vehicle transfer accepted and ownership transferred successfully.',
@@ -542,6 +642,59 @@ const rejectTransferRequest = async (req, res, next) => {
 
     await transfer.save();
 
+    // Notify original sender that transfer was rejected
+    try {
+      const [senderUser, vehicle] = await Promise.all([
+        resolveRecipientUser(transfer.fromOwnerId),
+        transfer.vehicleId && typeof Vehicle.findById === 'function'
+          ? Vehicle.findById(transfer.vehicleId).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      const actorName = req.user.fullName || req.user.displayName || 'Recipient';
+      const vehicleMakeModel = [vehicle?.manufacturer, vehicle?.model].filter(Boolean).join(' ');
+      const vehicleLabel = vehicle
+        ? `${vehicleMakeModel || 'Vehicle'} (${vehicle.registrationNumber || ''})`.trim()
+        : 'your vehicle';
+
+      await createUserNotification({
+        userId: transfer.fromOwnerId,
+        userDoc: senderUser,
+        vehicleId: transfer.vehicleId || null,
+        title: 'Vehicle Transfer Declined',
+        message: `${actorName} declined the ownership transfer request for ${vehicleLabel}. You remain the registered owner.`,
+        type: 'transfer',
+        priority: 'medium',
+        source: 'system',
+        relatedEntity: { kind: 'transfer', id: transfer._id },
+        preferenceCategory: 'inAppNotifications',
+      });
+
+      if (senderUser?.email) {
+        const allowTransferEmail = await shouldSendEmailNotification(
+          transfer.fromOwnerId,
+          'transferEmails',
+          senderUser
+        );
+        if (allowTransferEmail) {
+          await dispatchEmailSafely(
+            () =>
+              sendTransferStatusEmail({
+                to: senderUser.email,
+                recipientName: senderUser.fullName || senderUser.displayName || '',
+                actorName,
+                vehicleReg: vehicle?.registrationNumber || '',
+                vehicleMakeModel,
+                status: 'rejected',
+                notes: transfer.notes || '',
+              }),
+            'TransferRejected'
+          );
+        }
+      }
+    } catch (notifErr) {
+      console.warn('[Transfer Rejected Notification]:', notifErr.message);
+    }
+
     return res.status(200).json({
       success: true,
       message: 'Vehicle transfer request rejected.',
@@ -595,6 +748,61 @@ const cancelTransferRequest = async (req, res, next) => {
     transfer.status = 'cancelled';
     transfer.respondedAt = new Date();
     await transfer.save();
+
+    // Notify intended recipient that transfer was cancelled
+    try {
+      const [recipientUser, vehicle] = await Promise.all([
+        transfer.toOwnerId ? resolveRecipientUser(transfer.toOwnerId) : Promise.resolve(null),
+        transfer.vehicleId && typeof Vehicle.findById === 'function'
+          ? Vehicle.findById(transfer.vehicleId).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      const actorName = req.user.fullName || req.user.displayName || 'Vehicle Owner';
+      const vehicleMakeModel = [vehicle?.manufacturer, vehicle?.model].filter(Boolean).join(' ');
+      const vehicleLabel = vehicle
+        ? `${vehicleMakeModel || 'Vehicle'} (${vehicle.registrationNumber || ''})`.trim()
+        : 'a vehicle';
+
+      if (transfer.toOwnerId) {
+        await createUserNotification({
+          userId: transfer.toOwnerId,
+          userDoc: recipientUser,
+          vehicleId: transfer.vehicleId || null,
+          title: 'Vehicle Transfer Cancelled',
+          message: `${actorName} cancelled the pending ownership transfer request for ${vehicleLabel}.`,
+          type: 'transfer',
+          priority: 'medium',
+          source: 'system',
+          relatedEntity: { kind: 'transfer', id: transfer._id },
+          preferenceCategory: 'inAppNotifications',
+        });
+      }
+
+      const targetEmail = recipientUser?.email || transfer.recipientEmail;
+      if (targetEmail) {
+        const allowTransferEmail = await shouldSendEmailNotification(
+          transfer.toOwnerId,
+          'transferEmails',
+          recipientUser
+        );
+        if (allowTransferEmail) {
+          await dispatchEmailSafely(
+            () =>
+              sendTransferStatusEmail({
+                to: targetEmail,
+                recipientName: transfer.recipientName || '',
+                actorName,
+                vehicleReg: vehicle?.registrationNumber || '',
+                vehicleMakeModel,
+                status: 'cancelled',
+              }),
+            'TransferCancelled'
+          );
+        }
+      }
+    } catch (notifErr) {
+      console.warn('[Transfer Cancelled Notification]:', notifErr.message);
+    }
 
     return res.status(200).json({
       success: true,

@@ -7,11 +7,75 @@ const User = require('../models/User');
 const Expense = require('../models/Expense');
 const AuditLog = require('../models/AuditLog');
 const {
+  createUserNotification,
+  shouldSendEmailNotification,
+  dispatchEmailSafely,
+} = require('../services/notificationService');
+const { sendServiceImportConfirmedEmail } = require('../services/emailService');
+const {
   DEFAULT_IMPORT_TOKEN_TTL_MS,
   generateRawImportToken,
   isValidRawImportToken,
   hashImportToken,
 } = require('../utils/serviceImportToken');
+
+const notifyGarageOfConfirmedImport = async ({
+  garage,
+  owner,
+  vehicle,
+  invoice,
+  serviceRecord,
+  alreadyLinked,
+}) => {
+  if (!garage || !garage._id || !invoice || !vehicle) return;
+  try {
+    const ownerName = owner?.fullName || owner?.displayName || 'Vehicle Owner';
+    const vehicleMakeModel = [vehicle.manufacturer, vehicle.model].filter(Boolean).join(' ');
+    const vehicleLabel = `${vehicleMakeModel || 'Vehicle'} (${vehicle.registrationNumber || ''})`.trim();
+    const serviceType = serviceRecord?.serviceType || invoice.serviceType || 'Vehicle Service';
+
+    await createUserNotification({
+      userId: garage._id,
+      userDoc: garage,
+      vehicleId: vehicle._id,
+      title: 'Service Invoice Imported by Owner',
+      message: `${ownerName} confirmed and ${alreadyLinked ? 'linked' : 'imported'} verified service invoice ${invoice.invoiceNumber} (${serviceType}) for ${vehicleLabel}.`,
+      type: 'service_import',
+      priority: 'medium',
+      source: 'service',
+      relatedServiceRecordId: serviceRecord?._id || null,
+      relatedEntity: { kind: 'invoice', id: invoice._id },
+      metadata: {
+        invoiceNumber: invoice.invoiceNumber,
+        alreadyLinked: Boolean(alreadyLinked),
+      },
+      preferenceCategory: 'serviceReminders',
+    });
+
+    if (garage.email) {
+      const allowEmail = await shouldSendEmailNotification(garage._id, 'serviceEmails', garage);
+      if (allowEmail) {
+        await dispatchEmailSafely(
+          () =>
+            sendServiceImportConfirmedEmail({
+              to: garage.email,
+              garageName: garage.workshopName || garage.displayName || garage.fullName || '',
+              ownerName,
+              vehicleReg: vehicle.registrationNumber || '',
+              vehicleMakeModel,
+              invoiceNumber: invoice.invoiceNumber || '',
+              serviceType,
+              serviceDate: serviceRecord?.serviceDate || invoice.serviceDate || invoice.issueDate,
+              alreadyLinked: Boolean(alreadyLinked),
+            }),
+          'ServiceImportConfirmed'
+        );
+      }
+    }
+  } catch (err) {
+    console.warn('[QR Import Garage Notification]:', err.message);
+  }
+};
 
 const validateStructuredInvoiceFields = (invoice) => {
   const missing = [];
@@ -502,6 +566,15 @@ const confirmServiceImport = async (req, res, next) => {
         }
       }
 
+      await notifyGarageOfConfirmedImport({
+        garage,
+        owner: req.user,
+        vehicle,
+        invoice,
+        serviceRecord: case1Record,
+        alreadyLinked: true,
+      });
+
       return res.status(200).json({
         success: true,
         alreadyLinked: true,
@@ -524,6 +597,15 @@ const confirmServiceImport = async (req, res, next) => {
         { _id: claimedToken._id },
         { $set: { serviceRecordId: existingByInvoice._id } }
       );
+
+      await notifyGarageOfConfirmedImport({
+        garage,
+        owner: req.user,
+        vehicle,
+        invoice,
+        serviceRecord: existingByInvoice,
+        alreadyLinked: true,
+      });
 
       return res.status(200).json({
         success: true,
@@ -659,6 +741,15 @@ const confirmServiceImport = async (req, res, next) => {
     } catch (auditErr) {
       console.warn('[QR Import Audit Notice]:', auditErr.message);
     }
+
+    await notifyGarageOfConfirmedImport({
+      garage,
+      owner: req.user,
+      vehicle,
+      invoice,
+      serviceRecord: createdRecord,
+      alreadyLinked: false,
+    });
 
     return res.status(201).json({
       success: true,

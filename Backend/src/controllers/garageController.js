@@ -9,6 +9,17 @@ const Expense = require('../models/Expense');
 const Notification = require('../models/Notification');
 const VehicleDocument = require('../models/VehicleDocument');
 const ShareLink = require('../models/ShareLink');
+const {
+  createUserNotification,
+  shouldSendEmailNotification,
+  dispatchEmailSafely,
+  resolveRecipientUser,
+} = require('../services/notificationService');
+const {
+  sendQuotationEmail,
+  sendInvoiceEmail,
+} = require('../services/emailService');
+const { buildVehicleIdentifierQuery } = require('../utils/vehicleIdentifier');
 
 // @desc    Get dashboard KPIs and operational summary for verified garage
 // @route   GET /api/garage/dashboard-stats
@@ -290,18 +301,10 @@ const createQuotation = async (req, res, next) => {
 
     const targetReg = (registrationNumber || vehicleReg || '').toString().trim();
     if (!vehicle && targetReg) {
-      const normalizedReg = targetReg.replace(/\s+/g, ' ').toUpperCase();
-      const compactReg = targetReg.replace(/\s+/g, '').toUpperCase();
-      const exactRegex = new RegExp(`^${escapeRegex(normalizedReg)}$`, 'i');
-      const compactRegex = new RegExp(`^${escapeRegex(compactReg)}$`, 'i');
-      vehicle = await Vehicle.findOne({
-        $or: [
-          { registrationNumber: normalizedReg },
-          { registrationNumber: compactReg },
-          { registrationNumber: exactRegex },
-          { registrationNumber: compactRegex },
-        ],
-      });
+      const idQuery = buildVehicleIdentifierQuery(targetReg, { includeVin: true });
+      if (idQuery.valid && idQuery.filter) {
+        vehicle = await Vehicle.findOne(idQuery.filter);
+      }
     }
 
     if (!vehicle) {
@@ -377,22 +380,51 @@ const createQuotation = async (req, res, next) => {
       },
     });
 
-    // Auto-notify vehicle owner of the newly issued service quotation (BR-03, BR-04, FR-06)
-    if (vehicle.ownerId) {
+    // Auto-notify vehicle owner of the newly sent service quotation (BR-03, BR-04, FR-06)
+    if (vehicle.ownerId && quotation.status !== 'draft') {
       try {
         const garageName =
-      req.user.workshopName || req.user.displayName || req.user.fullName || 'Verified Workshop';
-        await Notification.create({
+          req.user.workshopName || req.user.displayName || req.user.fullName || 'Verified Workshop';
+        const ownerUser = await resolveRecipientUser(vehicle.ownerId);
+
+        await createUserNotification({
           userId: vehicle.ownerId,
+          userDoc: ownerUser,
           vehicleId: vehicle._id,
           title: 'New Service Quotation Received',
           message: `${garageName} has issued service quotation (${quotation.quotationNumber}) for your ${vehicle.manufacturer} ${vehicle.model} (${vehicle.registrationNumber}). Quoted Amount: LKR ${finalTotal.toLocaleString()}. Valid until ${new Date(quotation.validUntil).toLocaleDateString('en-GB')}.`,
-          type: 'service',
+          type: 'quotation',
           priority: 'high',
-          status: 'unread',
           source: 'service',
           dueDate: quotation.validUntil,
+          relatedEntity: { kind: 'quotation', id: quotation._id },
+          preferenceCategory: 'serviceReminders',
+          notificationModel: Notification,
         });
+
+        if (ownerUser?.email) {
+          const allowQuotationEmail = await shouldSendEmailNotification(
+            vehicle.ownerId,
+            'quotationEmails',
+            ownerUser
+          );
+          if (allowQuotationEmail) {
+            await dispatchEmailSafely(
+              () =>
+                sendQuotationEmail({
+                  to: ownerUser.email,
+                  ownerName: ownerUser.fullName || ownerUser.displayName || '',
+                  vehicleReg: vehicle.registrationNumber,
+                  vehicleMakeModel: [vehicle.manufacturer, vehicle.model].filter(Boolean).join(' '),
+                  garageName,
+                  quotationNumber: quotation.quotationNumber,
+                  totalAmount: quotation.totalAmount,
+                  validUntil: quotation.validUntil,
+                }),
+              'QuotationIssued'
+            );
+          }
+        }
       } catch (notifErr) {
         console.warn('[Quotation Owner Notification]:', notifErr.message);
       }
@@ -708,18 +740,50 @@ const createInvoice = async (req, res, next) => {
     if (vehicle.ownerId) {
       try {
         const garageName =
-      req.user.workshopName || req.user.displayName || req.user.fullName || 'Verified Workshop';
-        await Notification.create({
+          req.user.workshopName || req.user.displayName || req.user.fullName || 'Verified Workshop';
+        const ownerUser = await resolveRecipientUser(vehicle.ownerId);
+
+        await createUserNotification({
           userId: vehicle.ownerId,
+          userDoc: ownerUser,
           vehicleId: vehicle._id,
           title: 'Service Invoice Issued',
           message: `${garageName} has issued service invoice (${invoice.invoiceNumber}) for your ${vehicle.manufacturer} ${vehicle.model} (${vehicle.registrationNumber}). Total Amount: LKR ${finalTotal.toLocaleString()}.`,
-          type: 'service',
+          type: 'invoice',
           priority: 'high',
-          status: 'unread',
           source: 'service',
           dueDate: invoice.dueDate,
+          relatedServiceRecordId: invoice.serviceRecordId || null,
+          relatedEntity: { kind: 'invoice', id: invoice._id },
+          preferenceCategory: 'serviceReminders',
+          notificationModel: Notification,
         });
+
+        if (ownerUser?.email) {
+          const allowInvoiceEmail = await shouldSendEmailNotification(
+            vehicle.ownerId,
+            'serviceEmails',
+            ownerUser
+          );
+          if (allowInvoiceEmail) {
+            await dispatchEmailSafely(
+              () =>
+                sendInvoiceEmail({
+                  to: ownerUser.email,
+                  ownerName: ownerUser.fullName || ownerUser.displayName || '',
+                  vehicleReg: vehicle.registrationNumber,
+                  vehicleMakeModel: [vehicle.manufacturer, vehicle.model].filter(Boolean).join(' '),
+                  garageName,
+                  invoiceNumber: invoice.invoiceNumber,
+                  invoiceDate: invoice.serviceDate || invoice.issueDate || invoice.createdAt,
+                  dueDate: invoice.dueDate,
+                  totalAmount: invoice.totalAmount,
+                  serviceType: invoice.serviceType || '',
+                }),
+              'InvoiceIssued'
+            );
+          }
+        }
       } catch (notifErr) {
         console.warn('[Invoice Owner Notification]:', notifErr.message);
       }
