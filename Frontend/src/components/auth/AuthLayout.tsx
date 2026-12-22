@@ -1,5 +1,6 @@
 import React from 'react';
-import logoImg from '../../assets/auth/download (27) (1) 2.png';
+import { Link } from 'react-router-dom';
+import BrandLogo from '../common/BrandLogo';
 import bgFadeImg from '../../assets/auth/bg fade 1.png';
 
 interface AuthLayoutProps {
@@ -37,15 +38,9 @@ export const AuthLayout: React.FC<AuthLayoutProps> = ({
       )}
 
       {/* Official AutoCare 360 Logo Placement - Top Left */}
-      <div className="autocare-auth-logo" aria-label="AutoCare 360 Logo">
-        <div className="autocare-auth-logo-wrap">
-          <img 
-            src={logoImg} 
-            alt="AutoCare 360 - Universal Vehicle Maintenance Record System" 
-            className="autocare-auth-logo-img" 
-          />
-        </div>
-      </div>
+      <Link to="/" className="autocare-auth-logo" aria-label="AutoCare 360 Home">
+        <BrandLogo variant="auth" />
+      </Link>
 
       {/* Content Card Container */}
       <main className={`autocare-auth-card-pane ${isCentered ? 'is-centered' : ''}`}>

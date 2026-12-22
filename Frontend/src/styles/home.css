@@ -10,10 +10,10 @@
   position: sticky;
   top: 0;
   z-index: 1000;
-  height: 72px;
-  background: linear-gradient(180deg, #edf6fc 0%, #f6fafd 100%);
-  border-bottom: 1px solid rgba(0, 180, 235, 0.16);
-  box-shadow: 0 2px 10px rgba(0, 86, 162, 0.05);
+  height: 76px;
+  background: linear-gradient(180deg, #eff7fd 0%, #f8fbfe 100%);
+  border-bottom: 1px solid rgba(0, 86, 162, 0.12);
+  box-shadow: 0 2px 12px rgba(15, 23, 42, 0.05);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
 }
@@ -26,18 +26,37 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 24px;
+  gap: 20px;
 }
 
 .autocare-navbar-brand {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   text-decoration: none;
   flex-shrink: 0;
+  padding: 4px 6px 4px 2px;
+  border-radius: 12px;
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.autocare-navbar-brand:hover {
+  opacity: 0.94;
+}
+
+.autocare-navbar-brand:focus-visible,
+.autocare-nav-link:focus-visible,
+.autocare-nav-icon-btn:focus-visible,
+.autocare-nav-profile-btn:focus-visible,
+.autocare-nav-btn-primary:focus-visible,
+.autocare-nav-btn-secondary:focus-visible,
+.autocare-nav-mobile-toggle:focus-visible,
+.autocare-footer-logo-link:focus-visible {
+  outline: 2px solid #0056a2;
+  outline-offset: 2px;
 }
 
 .autocare-navbar-logo {
-  height: 38px;
+  height: 50px;
   width: auto;
   object-fit: contain;
 }
@@ -46,9 +65,9 @@
 .autocare-nav-pill-wrapper {
   background: #ffffff;
   border-radius: 9999px;
-  padding: 4px 6px;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
-  border: 1px solid #e2e8f0;
+  padding: 5px 6px;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+  border: 1px solid #dbe5f0;
   display: flex;
   align-items: center;
 }
@@ -62,32 +81,34 @@
 .autocare-nav-link {
   display: inline-flex;
   align-items: center;
-  padding: 7px 18px;
+  padding: 8px 16px;
   font-size: 14px;
   font-weight: 600;
-  color: #475569;
+  color: #334155;
   text-decoration: none;
   border-radius: 9999px;
-  transition: all 0.2s ease;
+  white-space: nowrap;
+  transition: color 0.18s ease, background-color 0.18s ease, box-shadow 0.18s ease;
 }
 
 .autocare-nav-link:hover {
   color: var(--autocare-blue);
-  background-color: #f1f7fc;
+  background-color: #eef6fc;
 }
 
 .autocare-nav-link.is-active {
   color: #ffffff;
   background-color: var(--autocare-blue);
   font-weight: 700;
-  box-shadow: 0 2px 6px rgba(0, 86, 162, 0.25);
+  box-shadow: 0 2px 6px rgba(0, 86, 162, 0.28);
 }
 
 /* Right Actions Block */
 .autocare-navbar-actions {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 12px;
+  flex-shrink: 0;
 }
 
 .autocare-nav-icon-btn {
@@ -355,10 +376,10 @@
 .autocare-mobile-drawer {
   display: block;
   position: fixed;
-  top: 72px;
+  top: 68px;
   left: 0;
   right: 0;
-  max-height: calc(100vh - 72px);
+  max-height: calc(100vh - 68px);
   overflow-y: auto;
   background: #ffffff;
   border-top: 1px solid #e2e8f0;
@@ -1313,14 +1334,17 @@
 }
 
 .autocare-footer-logo-link {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+  border-radius: 12px;
+  align-self: flex-start;
 }
 
 .autocare-footer-logo {
-  height: 38px;
+  height: 50px;
   width: auto;
   object-fit: contain;
-  filter: brightness(0) invert(1);
 }
 
 .autocare-footer-tagline {
@@ -1493,7 +1517,22 @@
   }
 }
 
+@media (max-width: 1120px) {
+  .autocare-navbar-container {
+    padding: 0 18px;
+    gap: 12px;
+  }
+
+  .autocare-nav-link {
+    padding: 7px 12px;
+    font-size: 13.5px;
+  }
+}
+
 @media (max-width: 860px) {
+  .autocare-navbar-wrapper {
+    height: 68px;
+  }
 
   .autocare-nav-pill-wrapper,
   .autocare-nav-user-meta {
@@ -2025,15 +2064,30 @@
   }
 }
 
+@media (max-width: 520px) {
+  .autocare-nav-auth-buttons {
+    display: none;
+  }
+}
+
 @media (max-width: 430px) {
+  .autocare-navbar-wrapper {
+    height: 64px;
+  }
+
+  .autocare-mobile-drawer {
+    top: 64px;
+    max-height: calc(100vh - 64px);
+  }
+
   .autocare-navbar-container {
     padding: 0 12px;
     gap: 8px;
   }
 
   .autocare-navbar-logo {
-    height: 30px;
-    max-width: 130px;
+    height: 40px;
+    max-width: 150px;
   }
 
   .autocare-navbar-actions {
@@ -2083,8 +2137,8 @@
   }
 
   .autocare-navbar-logo {
-    height: 26px;
-    max-width: 105px;
+    height: 38px;
+    max-width: 135px;
   }
 
   .autocare-nav-mobile-toggle {

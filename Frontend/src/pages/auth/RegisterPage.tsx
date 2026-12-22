@@ -15,6 +15,12 @@ import {
 import AuthLayout from '../../components/auth/AuthLayout';
 import registerBg from '../../assets/auth/bg register 2.png';
 import { createVehicle } from '../../services/vehicleService';
+import {
+  isValidVinOrChassis,
+  getVinOrChassisValidationError,
+  normalizeRegistrationNumber,
+  normalizeVinOrChassis,
+} from '../../utils/vehicleIdentifier';
 
 export type RegisterRole = 'owner' | 'garage';
 
@@ -160,10 +166,11 @@ export const RegisterPage: React.FC = () => {
       if (!formData.vin.trim()) {
         newErrors.vin = 'VIN / Chassis number is required.';
       } else {
-        const cleanVin = formData.vin.trim().toUpperCase();
-        const vinRegex = /^[A-HJ-NPR-Z0-9]{17}$/;
-        if (!vinRegex.test(cleanVin)) {
-          newErrors.vin = 'VIN must be exactly 17 characters excluding letters I, O, and Q.';
+        const cleanVin = normalizeVinOrChassis(formData.vin);
+        if (!isValidVinOrChassis(cleanVin)) {
+          newErrors.vin =
+            getVinOrChassisValidationError(cleanVin) ||
+            'Enter a valid 17-character ISO VIN or a 9–20 character chassis number (e.g. NZT260-3184920).';
         }
       }
       if (!formData.licensePlate.trim()) {
@@ -239,11 +246,11 @@ export const RegisterPage: React.FC = () => {
               manufacturer: formData.manufacturer.trim(),
               model: formData.model.trim(),
               manufacturingYear: yearNum,
-              vin: formData.vin.trim().toUpperCase() || 'UNKNOWN_VIN',
-              registrationNumber: formData.licensePlate.trim().toUpperCase(),
+              vin: normalizeVinOrChassis(formData.vin),
+              registrationNumber: normalizeRegistrationNumber(formData.licensePlate),
               currentMileage: odoNum,
               status: 'Active',
-              vehicleType: 'Car',
+              vehicleType: 'Sedan',
             });
 
             setApiSuccess('Owner account and vehicle passport registered successfully!');
@@ -559,9 +566,9 @@ export const RegisterPage: React.FC = () => {
                     <input
                       id="veh-vin"
                       type="text"
-                      maxLength={17}
+                      maxLength={20}
                       className={`autocare-text-input ${errors.vin ? 'input-invalid' : ''}`}
-                      placeholder="17-digit VIN"
+                      placeholder="17-digit VIN or Chassis (e.g. NZT260-3184920)"
                       value={formData.vin}
                       onChange={(e) => handleInputChange('vin', e.target.value.toUpperCase())}
                       required

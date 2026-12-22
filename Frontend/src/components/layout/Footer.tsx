@@ -2,7 +2,7 @@ import React from 'react';
 import { Link } from 'react-router-dom';
 import { Mail, MapPin, Phone } from 'lucide-react';
 import { useAuth } from '../../hooks/useAuth';
-import logoImg from '../../assets/auth/download (27) (1) 2.png';
+import BrandLogo from '../common/BrandLogo';
 
 export const Footer: React.FC = () => {
   const { user } = useAuth();
@@ -53,8 +53,8 @@ export const Footer: React.FC = () => {
       <div className="autocare-footer-container">
         {/* Brand & Mission Column */}
         <div className="autocare-footer-brand-col">
-          <Link to={brandHomePath} className="autocare-footer-logo-link">
-            <img src={logoImg} alt="AutoCare 360" className="autocare-footer-logo" />
+          <Link to={brandHomePath} className="autocare-footer-logo-link" aria-label="AutoCare 360 Home">
+            <BrandLogo variant="footer" />
           </Link>
           <p className="autocare-footer-tagline">
             The Universal Digital Vehicle Maintenance Record Platform. Transforming fragmented paper invoices into verified, tamper-resistant digital vehicle passports.

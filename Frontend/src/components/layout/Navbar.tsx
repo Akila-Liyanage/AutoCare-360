@@ -18,7 +18,7 @@ import {
   getUnreadCount,
   NOTIFICATIONS_UPDATED_EVENT,
 } from '../../services/notificationService';
-import logoImg from '../../assets/auth/download (27) (1) 2.png';
+import BrandLogo from '../common/BrandLogo';
 
 export const Navbar: React.FC = () => {
   const { user, isAuthenticated, logout } = useAuth();
@@ -173,11 +173,26 @@ export const Navbar: React.FC = () => {
     <header className="autocare-navbar-wrapper">
       <div className="autocare-navbar-container">
         {/* Left: AutoCare 360 Logo */}
-        <Link to="/" className="autocare-navbar-brand" aria-label="AutoCare 360 Home">
-          <img
-            src={logoImg}
-            alt="AutoCare 360"
-            className="autocare-navbar-logo"
+        <Link
+          to={
+            user?.role === 'admin'
+              ? '/admin/dashboard'
+              : user?.role === 'garage' && user.status === 'active'
+                ? '/garage/dashboard'
+                : '/'
+          }
+          className="autocare-navbar-brand"
+          aria-label="AutoCare 360 Home"
+        >
+          <BrandLogo
+            variant="navbar"
+            subtitle={
+              user?.role === 'admin'
+                ? 'System Admin'
+                : user?.role === 'garage'
+                  ? 'Garage Portal'
+                  : 'Vehicle Passport'
+            }
           />
         </Link>
 

@@ -20,9 +20,9 @@
 }
 
 .autocare-admin-container {
-  max-width: 1240px;
+  max-width: 1320px;
   margin: 0 auto;
-  padding: 0 20px;
+  padding: 0 24px;
 }
 
 /* Header & Breadcrumb */
@@ -45,11 +45,11 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 12px;
-  background-color: #eff6ff;
-  border: 1px solid #bfdbfe;
-  color: #1d4ed8;
-  font-size: 12.5px;
+  padding: 5px 12px;
+  background-color: #eef6fc;
+  border: 1px solid rgba(0, 86, 162, 0.22);
+  color: #0056a2;
+  font-size: 12px;
   font-weight: 700;
   border-radius: 9999px;
   text-transform: uppercase;
